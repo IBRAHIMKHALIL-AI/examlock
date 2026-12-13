@@ -1,0 +1,136 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum QuestionType {
+  MCQ
+  ESSAY
+}
+
+enum AttemptStatus {
+  IN_PROGRESS
+  SUBMITTED
+  TERMINATED
+  PENDING_REVIEW
+}
+
+enum ViolationType {
+  TAB_SWITCH
+  WINDOW_BLUR
+  FULLSCREEN_EXIT
+  PRINT_SCREEN
+  DEVTOOLS_SHORTCUT
+  COPY_PASTE_ATTEMPT
+  WINDOW_RESIZE
+}
+
+model Instructor {
+  id           String     @id @default(cuid())
+  email        String     @unique
+  name         String
+  passwordHash String
+  createdAt    DateTime   @default(now())
+  questions    Question[]
+  quizzes      Quiz[]
+}
+
+model Question {
+  id            String          @id @default(cuid())
+  instructorId  String
+  instructor    Instructor      @relation(fields: [instructorId], references: [id], onDelete: Cascade)
+  subject       String
+  type          QuestionType    @default(MCQ)
+  prompt        String          @db.Text
+  payload       Json
+  correctAnswer Json
+  points        Int             @default(1)
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  quizzes       QuizQuestion[]
+  answers       AttemptAnswer[]
+
+  @@index([subject, type])
+}
+
+model Quiz {
+  id             String         @id @default(cuid())
+  instructorId   String
+  instructor     Instructor     @relation(fields: [instructorId], references: [id], onDelete: Cascade)
+  accessCode     String         @unique
+  title          String
+  description    String?
+  timeLimitSec   Int
+  perQuestionSec Int?
+  isActive       Boolean        @default(true)
+  securityConfig Json
+  createdAt      DateTime       @default(now())
+  questions      QuizQuestion[]
+  attempts       Attempt[]
+
+  @@index([accessCode])
+}
+
+model QuizQuestion {
+  quizId     String
+  questionId String
+  sortOrder  Int      @default(0)
+  quiz       Quiz     @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  question   Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@id([quizId, questionId])
+}
+
+model Attempt {
+  id                String          @id @default(cuid())
+  quizId            String
+  quiz              Quiz            @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  studentIdentifier String
+  studentName       String
+  sessionToken      String          @unique
+  questionOrder     String[]
+  currentIndex      Int             @default(0)
+  startedAt         DateTime        @default(now())
+  expiresAt         DateTime
+  submittedAt       DateTime?
+  status            AttemptStatus   @default(IN_PROGRESS)
+  score             Float?
+  maxScore          Float?
+  trustScore        Int             @default(100)
+  violationCount    Int             @default(0)
+  answers           AttemptAnswer[]
+  violations        ViolationLog[]
+
+  @@index([quizId, studentIdentifier])
+  @@index([sessionToken])
+}
+
+model AttemptAnswer {
+  id            String   @id @default(cuid())
+  attemptId     String
+  questionId    String
+  attempt       Attempt  @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question      Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  response      Json
+  isCorrect     Boolean?
+  pointsAwarded Float?
+  answeredAt    DateTime @default(now())
+
+  @@unique([attemptId, questionId])
+}
+
+model ViolationLog {
+  id         String        @id @default(cuid())
+  attemptId  String
+  attempt    Attempt       @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  type       ViolationType
+  metadata   Json?
+  occurredAt DateTime      @default(now())
+
+  @@index([attemptId])
+}
