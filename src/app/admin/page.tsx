@@ -109,6 +109,7 @@ const SAMPLE_BULK_JSON = JSON.stringify(
 );
 
 export default function AdminStudioPage() {
+  const [adminUsername, setAdminUsername] = useState("");
   const [adminSecret, setAdminSecret] = useState("");
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [unlocked, setUnlocked] = useState(false);
@@ -201,29 +202,33 @@ export default function AdminStudioPage() {
   }, [loadData]);
 
   const handleUnlock = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError("");
-    setUnlocking(true);
+  e.preventDefault();
+  setAuthError("");
+  setUnlocking(true);
 
-    try {
-      const res = await fetch("/api/admin/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ secret: adminSecret.trim() }),
-      });
+  try {
+    const res = await fetch("/api/admin/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: adminUsername.trim(),
+        secret: adminSecret.trim(),
+      }),
+    });
 
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) {
-        setAuthError(data.error ?? "Authentication failed.");
-        return;
-      }
-
-      setAdminSecret("");
-      await loadData();
-    } finally {
-      setUnlocking(false);
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      setAuthError(data.error ?? "Authentication failed.");
+      return;
     }
-  };
+
+    setAdminUsername("");
+    setAdminSecret("");
+    await loadData();
+  } finally {
+    setUnlocking(false);
+  }
+};
 
   const handleLogout = async () => {
     await fetch("/api/admin/logout", { method: "POST" });
@@ -495,6 +500,15 @@ export default function AdminStudioPage() {
           <p className="text-xs text-slate-400">
             Sign in with your instructor passphrase to establish a secure HttpOnly session.
           </p>
+ 	  <input
+  type="text"
+  value={adminUsername}
+  onChange={(e) => setAdminUsername(e.target.value)}
+  placeholder="Admin Username"
+  autoComplete="username"
+  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-sky-500"
+  required
+/>
           <input
             type="password"
             value={adminSecret}
