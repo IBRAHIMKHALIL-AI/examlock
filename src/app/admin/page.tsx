@@ -15,6 +15,7 @@ import {
   Upload,
   FileSpreadsheet,
   Download,
+  LogOut,
 } from "lucide-react";
 
 interface McqOption {
@@ -109,7 +110,9 @@ const SAMPLE_BULK_JSON = JSON.stringify(
 
 export default function AdminStudioPage() {
   const [adminSecret, setAdminSecret] = useState("");
+  const [checkingAuth, setCheckingAuth] = useState(true);
   const [unlocked, setUnlocked] = useState(false);
+  const [unlocking, setUnlocking] = useState(false);
   const [authError, setAuthError] = useState("");
   const [activeTab, setActiveTab] = useState<"bank" | "import" | "builder" | "logs">(
     "bank"
@@ -157,39 +160,77 @@ export default function AdminStudioPage() {
   const [shuffleOptions, setShuffleOptions] = useState(true);
   const [savingQuiz, setSavingQuiz] = useState(false);
 
-  const loadData = useCallback(async (secret: string) => {
-    const headers = { "x-admin-secret": secret };
-    const [qRes, quizRes] = await Promise.all([
-      fetch("/api/admin/questions", { headers }),
-      fetch("/api/admin/quizzes", { headers }),
-    ]);
+  const loadData = useCallback(async () => {
+    try {
+      const [qRes, quizRes] = await Promise.all([
+        fetch("/api/admin/questions"),
+        fetch("/api/admin/quizzes"),
+      ]);
 
-    if (!qRes.ok || !quizRes.ok) {
-      setAuthError("Invalid ADMIN_SECRET. Check your .env file.");
+      if (qRes.status === 401 || quizRes.status === 401) {
+        setUnlocked(false);
+        return;
+      }
+
+      if (!qRes.ok || !quizRes.ok) {
+        setAuthError(
+          `Server error (${qRes.status}/${quizRes.status}). Check database logs.`
+        );
+        setUnlocked(false);
+        return;
+      }
+
+      const qData = await qRes.json();
+      const quizData = await quizRes.json();
+      setQuestions(qData.questions ?? []);
+      setQuizzes(quizData.quizzes ?? []);
+      setAuthError("");
+      setUnlocked(true);
+    } catch {
+      setAuthError("Network error while connecting to Admin API.");
       setUnlocked(false);
-      return;
+    } finally {
+      setCheckingAuth(false);
     }
-
-    const qData = await qRes.json();
-    const quizData = await quizRes.json();
-    setQuestions(qData.questions ?? []);
-    setQuizzes(quizData.quizzes ?? []);
-    setAuthError("");
-    setUnlocked(true);
-    sessionStorage.setItem("examlock_admin_secret", secret);
   }, []);
 
   useEffect(() => {
-    const saved = sessionStorage.getItem("examlock_admin_secret");
-    if (saved) {
-      setAdminSecret(saved);
-      void loadData(saved);
-    }
+    // Remove any legacy secret saved in sessionStorage from older builds
+    sessionStorage.removeItem("examlock_admin_secret");
+    void loadData();
   }, [loadData]);
 
-  const handleUnlock = (e: React.FormEvent) => {
+  const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
-    void loadData(adminSecret.trim());
+    setAuthError("");
+    setUnlocking(true);
+
+    try {
+      const res = await fetch("/api/admin/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ secret: adminSecret.trim() }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setAuthError(data.error ?? "Authentication failed.");
+        return;
+      }
+
+      setAdminSecret("");
+      await loadData();
+    } finally {
+      setUnlocking(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await fetch("/api/admin/logout", { method: "POST" });
+    setUnlocked(false);
+    setQuestions([]);
+    setQuizzes([]);
+    setAuthError("");
   };
 
   const handleCreateQuestion = async (e: React.FormEvent) => {
@@ -204,10 +245,7 @@ export default function AdminStudioPage() {
     try {
       const res = await fetch("/api/admin/questions", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-admin-secret": adminSecret,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           subject: subject.trim(),
           type: "MCQ",
@@ -218,6 +256,11 @@ export default function AdminStudioPage() {
         }),
       });
 
+      if (res.status === 401) {
+        setUnlocked(false);
+        return;
+      }
+
       if (res.ok) {
         setPrompt("");
         setOptions([
@@ -226,7 +269,7 @@ export default function AdminStudioPage() {
           { id: "c", text: "" },
           { id: "d", text: "" },
         ]);
-        await loadData(adminSecret);
+        await loadData();
       }
     } finally {
       setSavingQuestion(false);
@@ -255,12 +298,14 @@ export default function AdminStudioPage() {
       const parsedPayload = JSON.parse(bulkJsonText);
       const res = await fetch("/api/admin/import", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-admin-secret": adminSecret,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(parsedPayload),
       });
+
+      if (res.status === 401) {
+        setUnlocked(false);
+        return;
+      }
 
       const rawResponse = await res.text();
       let data: {
@@ -275,7 +320,7 @@ export default function AdminStudioPage() {
         } catch {
           setImportFeedback({
             ok: false,
-            message: `Server returned non-JSON response (HTTP ${res.status}). Check terminal logs.`,
+            message: `Server returned non-JSON response (HTTP ${res.status}). Check logs.`,
           });
           return;
         }
@@ -295,10 +340,10 @@ export default function AdminStudioPage() {
 
       setImportFeedback({
         ok: true,
-        message: `Successfully imported ${data.importedCount} questions${quizMsg}.`,
+        message: `Successfully imported ${data.importedCount ?? 0} questions${quizMsg}.`,
       });
       setBulkJsonText("");
-      await loadData(adminSecret);
+      await loadData();
     } catch (err) {
       setImportFeedback({
         ok: false,
@@ -313,12 +358,17 @@ export default function AdminStudioPage() {
   };
 
   const handleDeleteQuestion = async (id: string) => {
-    await fetch(`/api/admin/questions?id=${encodeURIComponent(id)}`, {
+    const res = await fetch(`/api/admin/questions?id=${encodeURIComponent(id)}`, {
       method: "DELETE",
-      headers: { "x-admin-secret": adminSecret },
     });
+
+    if (res.status === 401) {
+      setUnlocked(false);
+      return;
+    }
+
     setSelectedQuestionIds((prev) => prev.filter((item) => item !== id));
-    await loadData(adminSecret);
+    await loadData();
   };
 
   const toggleQuestionSelection = (id: string) => {
@@ -338,10 +388,7 @@ export default function AdminStudioPage() {
     try {
       const res = await fetch("/api/admin/quizzes", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-admin-secret": adminSecret,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           title: quizTitle.trim(),
           accessCode: accessCode.trim().toUpperCase(),
@@ -360,12 +407,17 @@ export default function AdminStudioPage() {
         }),
       });
 
+      if (res.status === 401) {
+        setUnlocked(false);
+        return;
+      }
+
       if (res.ok) {
         setQuizTitle("");
         setAccessCode("");
         setSelectedQuestionIds([]);
         setActiveTab("logs");
-        await loadData(adminSecret);
+        await loadData();
       } else {
         const err = await res.json();
         alert(`Failed to create quiz: ${JSON.stringify(err.error)}`);
@@ -383,11 +435,13 @@ export default function AdminStudioPage() {
     setExportingKey(key);
     try {
       const res = await fetch(
-        `/api/admin/quizzes/${encodeURIComponent(quiz.id)}/export?format=${format}`,
-        {
-          headers: { "x-admin-secret": adminSecret },
-        }
+        `/api/admin/quizzes/${encodeURIComponent(quiz.id)}/export?format=${format}`
       );
+
+      if (res.status === 401) {
+        setUnlocked(false);
+        return;
+      }
 
       if (!res.ok) {
         alert("Failed to export gradebook.");
@@ -419,6 +473,14 @@ export default function AdminStudioPage() {
     setTimeout(() => setCopiedCode(null), 2000);
   };
 
+  if (checkingAuth) {
+    return (
+      <main className="min-h-screen bg-slate-950 text-slate-400 flex items-center justify-center p-6 text-sm">
+        Verifying instructor session...
+      </main>
+    );
+  }
+
   if (!unlocked) {
     return (
       <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
@@ -431,23 +493,24 @@ export default function AdminStudioPage() {
             <span>Instructor Studio Authentication</span>
           </div>
           <p className="text-xs text-slate-400">
-            Enter your <code className="text-slate-200">ADMIN_SECRET</code> from{" "}
-            <code className="text-slate-200">.env</code> to manage the Question Bank and Audit Logs.
+            Sign in with your instructor passphrase to establish a secure HttpOnly session.
           </p>
           <input
             type="password"
             value={adminSecret}
             onChange={(e) => setAdminSecret(e.target.value)}
-            placeholder="Enter ADMIN_SECRET"
+            placeholder="Enter Admin Passphrase"
+            autoComplete="current-password"
             className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-sky-500"
             required
           />
           {authError && <p className="text-xs text-rose-400">{authError}</p>}
           <button
             type="submit"
-            className="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition"
+            disabled={unlocking}
+            className="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition disabled:opacity-50"
           >
-            Unlock Studio
+            {unlocking ? "Verifying..." : "Unlock Studio"}
           </button>
         </form>
       </main>
@@ -469,52 +532,62 @@ export default function AdminStudioPage() {
             <span>ExamLock Studio</span>
           </div>
 
-          <nav className="flex flex-wrap items-center gap-2 bg-slate-950 p-1 rounded-xl border border-slate-800">
+          <div className="flex flex-wrap items-center gap-3">
+            <nav className="flex flex-wrap items-center gap-2 bg-slate-950 p-1 rounded-xl border border-slate-800">
+              <button
+                onClick={() => setActiveTab("bank")}
+                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-medium transition ${
+                  activeTab === "bank"
+                    ? "bg-sky-500 text-slate-950"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <ClipboardList className="w-4 h-4" />
+                Question Bank ({questions.length})
+              </button>
+              <button
+                onClick={() => setActiveTab("import")}
+                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-medium transition ${
+                  activeTab === "import"
+                    ? "bg-sky-500 text-slate-950"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <Upload className="w-4 h-4" />
+                Bulk JSON Import
+              </button>
+              <button
+                onClick={() => setActiveTab("builder")}
+                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-medium transition ${
+                  activeTab === "builder"
+                    ? "bg-sky-500 text-slate-950"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <Sliders className="w-4 h-4" />
+                Quiz Builder
+              </button>
+              <button
+                onClick={() => setActiveTab("logs")}
+                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-medium transition ${
+                  activeTab === "logs"
+                    ? "bg-sky-500 text-slate-950"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <Activity className="w-4 h-4" />
+                Quizzes & Exports ({quizzes.length})
+              </button>
+            </nav>
+
             <button
-              onClick={() => setActiveTab("bank")}
-              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-medium transition ${
-                activeTab === "bank"
-                  ? "bg-sky-500 text-slate-950"
-                  : "text-slate-400 hover:text-white"
-              }`}
+              onClick={() => void handleLogout()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-xs font-semibold transition"
             >
-              <ClipboardList className="w-4 h-4" />
-              Question Bank ({questions.length})
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
             </button>
-            <button
-              onClick={() => setActiveTab("import")}
-              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-medium transition ${
-                activeTab === "import"
-                  ? "bg-sky-500 text-slate-950"
-                  : "text-slate-400 hover:text-white"
-              }`}
-            >
-              <Upload className="w-4 h-4" />
-              Bulk JSON Import
-            </button>
-            <button
-              onClick={() => setActiveTab("builder")}
-              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-medium transition ${
-                activeTab === "builder"
-                  ? "bg-sky-500 text-slate-950"
-                  : "text-slate-400 hover:text-white"
-              }`}
-            >
-              <Sliders className="w-4 h-4" />
-              Quiz Builder
-            </button>
-            <button
-              onClick={() => setActiveTab("logs")}
-              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-medium transition ${
-                activeTab === "logs"
-                  ? "bg-sky-500 text-slate-950"
-                  : "text-slate-400 hover:text-white"
-              }`}
-            >
-              <Activity className="w-4 h-4" />
-              Quizzes & Exports ({quizzes.length})
-            </button>
-          </nav>
+          </div>
         </div>
       </header>
 
@@ -648,7 +721,7 @@ export default function AdminStudioPage() {
                     className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3"
                   >
                     <div className="flex items-start justify-between gap-3">
-                      <div>
+                      <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 mb-1">
                           <span className="px-2 py-0.5 rounded bg-sky-500/10 text-sky-400 text-xs font-medium">
                             {q.subject}
@@ -657,11 +730,13 @@ export default function AdminStudioPage() {
                             {q.type} • {q.points} pt{q.points > 1 ? "s" : ""}
                           </span>
                         </div>
-                        <p className="text-sm font-medium text-white">{q.prompt}</p>
+                        <p className="text-sm font-medium text-white whitespace-pre-wrap break-words">
+                          {q.prompt}
+                        </p>
                       </div>
                       <button
                         onClick={() => void handleDeleteQuestion(q.id)}
-                        className="p-1.5 text-slate-500 hover:text-rose-400 transition"
+                        className="p-1.5 text-slate-500 hover:text-rose-400 transition shrink-0"
                         title="Delete question"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -675,7 +750,7 @@ export default function AdminStudioPage() {
                           return (
                             <div
                               key={opt.id}
-                              className={`px-2.5 py-1.5 rounded border ${
+                              className={`px-2.5 py-1.5 rounded border whitespace-pre-wrap break-words ${
                                 isCorrect
                                   ? "bg-emerald-500/10 border-emerald-500/40 text-emerald-300"
                                   : "bg-slate-950/60 border-slate-800 text-slate-400"
@@ -916,9 +991,11 @@ export default function AdminStudioPage() {
                       onChange={() => {}}
                       className="mt-1 accent-sky-400 w-4 h-4"
                     />
-                    <div>
+                    <div className="min-w-0">
                       <span className="text-xs text-sky-400 font-medium">{q.subject}</span>
-                      <p className="text-sm text-white mt-0.5">{q.prompt}</p>
+                      <p className="text-sm text-white mt-0.5 whitespace-pre-wrap break-words">
+                        {q.prompt}
+                      </p>
                     </div>
                   </div>
                 );

@@ -1,10 +1,9 @@
 import { NextResponse } from "next/server";
 import * as XLSX from "xlsx";
 import { prisma } from "@/lib/prisma";
+import { isAdminAuthenticated } from "@/lib/adminAuth";
 
-function isAuthorized(req: Request) {
-  return req.headers.get("x-admin-secret") === process.env.ADMIN_SECRET;
-}
+
 
 function sanitizeFilename(name: string) {
   return name
@@ -18,9 +17,9 @@ export async function GET(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  if (!isAuthorized(req)) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  }
+  if (!(await isAdminAuthenticated())) {
+  return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+}
 
   const { id } = await params;
   const { searchParams } = new URL(req.url);

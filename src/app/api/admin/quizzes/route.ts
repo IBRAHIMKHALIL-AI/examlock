@@ -1,6 +1,8 @@
+import { isAdminAuthenticated } from "@/lib/adminAuth";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+
 
 const CreateQuizSchema = z.object({
   accessCode: z.string().min(3).toUpperCase(),
@@ -20,14 +22,11 @@ const CreateQuizSchema = z.object({
   }),
 });
 
-function isAuthorized(req: Request) {
-  return req.headers.get("x-admin-secret") === process.env.ADMIN_SECRET;
-}
 
 export async function GET(req: Request) {
-  if (!isAuthorized(req)) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  }
+  if (!(await isAdminAuthenticated())) {
+  return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+}
 
   const quizzes = await prisma.quiz.findMany({
     orderBy: { createdAt: "desc" },
@@ -44,9 +43,9 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  if (!isAuthorized(req)) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  }
+  if (!(await isAdminAuthenticated())) {
+  return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+}
 
   const body = await req.json();
   const parsed = CreateQuizSchema.safeParse(body);

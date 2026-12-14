@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { isAdminAuthenticated } from "@/lib/adminAuth";
 
 const BulkQuestionSchema = z.object({
   subject: z.string().min(1).optional(),
@@ -43,15 +44,13 @@ const BulkImportSchema = z.object({
     .optional(),
 });
 
-function isAuthorized(req: Request) {
-  return req.headers.get("x-admin-secret") === process.env.ADMIN_SECRET;
-}
+
 
 export async function POST(req: Request) {
   try {
-    if (!isAuthorized(req)) {
-      return NextResponse.json({ error: "Forbidden: Invalid ADMIN_SECRET" }, { status: 403 });
-    }
+    if (!(await isAdminAuthenticated())) {
+  return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+}
 
     let rawBody: unknown;
     try {
