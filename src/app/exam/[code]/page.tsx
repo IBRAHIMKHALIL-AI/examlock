@@ -368,7 +368,7 @@ function ExamRunnerContent() {
             <h2 className="text-xl font-bold text-white">Integrity Violation Logged</h2>
             <p className="text-sm text-slate-300">
               {activeAlert
-                ? `Detected ${activeAlert.type.replace("_", " ")}. Strike ${activeAlert.violationCount} recorded (${activeAlert.remainingStrikes} remaining before auto-termination).`
+                ? `Detected ${activeAlert.type.replaceAll("_", " ")}. Strike ${activeAlert.violationCount} recorded (${activeAlert.remainingStrikes} remaining before auto-termination).`
                 : "Focus lost or fullscreen exited. Return to fullscreen immediately."}
             </p>
             <button
@@ -432,7 +432,7 @@ function ExamRunnerContent() {
                 watermarkLabel={`${studentName} • ${studentIdentifier}`}
               />
             ) : (
-              <div className="p-6 rounded-xl bg-slate-900 border border-slate-800 text-lg font-semibold text-white">
+              <div className="p-6 rounded-xl bg-slate-900 border border-slate-800 text-lg font-semibold text-white whitespace-pre-wrap">
                 {question.prompt}
               </div>
             )}
@@ -448,14 +448,14 @@ function ExamRunnerContent() {
                         key={opt.id}
                         type="button"
                         onClick={() => setSelectedOption(opt.id)}
-                        className={`w-full text-left p-4 rounded-xl border transition flex items-center gap-3.5 ${
+                        className={`w-full text-left p-4 rounded-xl border transition flex items-start gap-3.5 ${
                           active
                             ? "bg-sky-500/15 border-sky-400 text-white"
                             : "bg-slate-900/80 border-slate-800 hover:border-slate-700 text-slate-200"
                         }`}
                       >
                         <span
-                          className={`w-7 h-7 rounded-lg flex items-center justify-center font-mono text-xs font-bold ${
+                          className={`w-7 h-7 shrink-0 rounded-lg flex items-center justify-center font-mono text-xs font-bold ${
                             active
                               ? "bg-sky-400 text-slate-950"
                               : "bg-slate-800 text-slate-400"
@@ -463,7 +463,15 @@ function ExamRunnerContent() {
                         >
                           {letter}
                         </span>
-                        <span className="text-sm">{opt.text}</span>
+                        <span
+                          className={`text-sm whitespace-pre-wrap break-words ${
+                            opt.text.includes("\n")
+                              ? "font-mono text-xs leading-relaxed"
+                              : ""
+                          }`}
+                        >
+                          {opt.text}
+                        </span>
                       </button>
                     );
                   })}
@@ -503,7 +511,6 @@ function ExamRunnerContent() {
     </div>
   );
 }
-
 
 export default function ExamRunnerPage() {
   return (
