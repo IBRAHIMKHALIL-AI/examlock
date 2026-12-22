@@ -39,7 +39,6 @@ function isMobileOrTabletRequest(
     return true;
   }
 
-  // Catches iPads requesting desktop sites without blocking Windows touch laptops
   if (clientDevice?.isCoarsePointer === true && clientDevice?.noHover === true) {
     return true;
   }
@@ -112,6 +111,23 @@ export async function POST(req: Request) {
     );
   }
 
+  // Enforce Student ID Allowlist when configured
+  const rawAllowlist = Array.isArray(config.allowedStudentIds)
+    ? config.allowedStudentIds.filter(
+        (id): id is string => typeof id === "string" && id.trim().length > 0
+      )
+    : [];
+
+  if (rawAllowlist.length > 0) {
+    const allowedSet = new Set(rawAllowlist.map((id) => id.trim().toUpperCase()));
+    if (!allowedSet.has(studentIdentifier.toUpperCase())) {
+      return NextResponse.json(
+        { error: "Your Student ID is not on the authorized roster for this exam." },
+        { status: 403 }
+      );
+    }
+  }
+
   if (config.allowRetakes !== true) {
     const existingAttempt = await prisma.attempt.findFirst({
       where: {
@@ -132,8 +148,17 @@ export async function POST(req: Request) {
     }
   }
 
+  // Random pool sampling (drawCount) or full quiz shuffle
   let questionIds = quiz.questions.map((q) => q.questionId);
-  if (config.shuffleQuestions) {
+  const drawCountRaw = Number(config.drawCount);
+  const hasValidDraw =
+    Number.isInteger(drawCountRaw) &&
+    drawCountRaw > 0 &&
+    drawCountRaw < questionIds.length;
+
+  if (hasValidDraw) {
+    questionIds = cryptoShuffle(questionIds).slice(0, drawCountRaw);
+  } else if (config.shuffleQuestions) {
     questionIds = cryptoShuffle(questionIds);
   }
 
@@ -162,13 +187,16 @@ export async function POST(req: Request) {
     ? formatStudentQuestion(rawFirst, Boolean(config.shuffleOptions))
     : null;
 
+  // Never send the Student ID roster to the student's browser
+  const { allowedStudentIds: _hidden, ...publicSecurityConfig } = config;
+
   const res = NextResponse.json(
     {
       attemptId: attempt.id,
       quizTitle: quiz.title,
       expiresAt: attempt.expiresAt,
       totalQuestions: questionIds.length,
-      securityConfig: quiz.securityConfig,
+      securityConfig: publicSecurityConfig,
       perQuestionSec: quiz.perQuestionSec,
       question: firstQuestion,
     },

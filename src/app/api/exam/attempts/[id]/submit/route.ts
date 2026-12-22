@@ -41,6 +41,10 @@ export async function POST(
       maxScore: graded.maxScore,
       trustScore: graded.trustScore,
       violationCount: graded.violationCount,
+      correctCount: graded.correctCount,
+      wrongCount: graded.wrongCount,
+      skippedCount: graded.skippedCount,
+      unansweredCount: graded.unansweredCount,
     },
     { headers: { "Cache-Control": "no-store" } }
   );

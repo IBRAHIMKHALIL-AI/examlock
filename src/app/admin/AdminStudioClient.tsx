@@ -1,0 +1,1247 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  ShieldCheck,
+  Plus,
+  Trash2,
+  ClipboardList,
+  Sliders,
+  Activity,
+  Lock,
+  Copy,
+  Check,
+  AlertTriangle,
+  Upload,
+  FileSpreadsheet,
+  Download,
+  LogOut,
+} from "lucide-react";
+
+interface McqOption {
+  id: string;
+  text: string;
+}
+
+interface QuestionItem {
+  id: string;
+  subject: string;
+  type: "MCQ" | "ESSAY";
+  prompt: string;
+  payload: McqOption[];
+  correctAnswer: { optionId?: string };
+  points: number;
+}
+
+interface ViolationRecord {
+  id: string;
+  type: string;
+  occurredAt: string;
+}
+
+interface AttemptRecord {
+  id: string;
+  studentName: string;
+  studentIdentifier: string;
+  status: string;
+  score: number | null;
+  maxScore: number | null;
+  trustScore: number;
+  violationCount: number;
+  startedAt: string;
+  violations: ViolationRecord[];
+}
+
+interface QuizRecord {
+  id: string;
+  accessCode: string;
+  title: string;
+  timeLimitSec: number;
+  perQuestionSec: number | null;
+  _count: { questions: number; attempts: number };
+  attempts: AttemptRecord[];
+}
+
+const SAMPLE_BULK_JSON = JSON.stringify(
+  {
+    subject: "Python Programming",
+    quiz: {
+      title: "Python Basics Assessment",
+      accessCode: "PY101-QUIZ",
+      description: "Covers data structures, mutability, and complexity",
+      timeLimitMin: 20,
+      securityConfig: {
+        maxStrikes: 3,
+        requireFullscreen: true,
+        canvasRendering: true,
+        dynamicWatermark: true,
+        shuffleQuestions: true,
+        shuffleOptions: true,
+      },
+    },
+    questions: [
+      {
+        prompt: "Which built-in Python data type is immutable?",
+        options: [
+          { id: "a", text: "list" },
+          { id: "b", text: "dict" },
+          { id: "c", text: "tuple" },
+          { id: "d", text: "set" },
+        ],
+        correctOptionId: "c",
+        points: 2,
+      },
+      {
+        prompt: "What is the average time complexity of a dictionary key lookup in Python?",
+        options: [
+          { id: "a", text: "O(1)" },
+          { id: "b", text: "O(log n)" },
+          { id: "c", text: "O(n)" },
+          { id: "d", text: "O(n log n)" },
+        ],
+        correctOptionId: "a",
+        points: 2,
+      },
+    ],
+  },
+  null,
+  2
+);
+
+export default function AdminStudioPage() {
+  const [adminUsername, setAdminUsername] = useState("");
+  const [adminSecret, setAdminSecret] = useState("");
+  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [unlocked, setUnlocked] = useState(true); useEffect(() => { if (!unlocked) window.location.reload(); }, [unlocked]);
+  const [unlocking, setUnlocking] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [activeTab, setActiveTab] = useState<"bank" | "import" | "builder" | "logs">(
+    "bank"
+  );
+
+  const [questions, setQuestions] = useState<QuestionItem[]>([]);
+  const [quizzes, setQuizzes] = useState<QuizRecord[]>([]);
+  const [subjectFilter, setSubjectFilter] = useState("ALL");
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [exportingKey, setExportingKey] = useState<string | null>(null);
+
+  // New Question Form State
+  const [subject, setSubject] = useState("Computer Science");
+  const [questionType, setQuestionType] = useState<"MCQ" | "ESSAY">("MCQ");
+  const [prompt, setPrompt] = useState("");
+  const [points, setPoints] = useState(1);
+  const [options, setOptions] = useState<McqOption[]>([
+    { id: "a", text: "" },
+    { id: "b", text: "" },
+    { id: "c", text: "" },
+    { id: "d", text: "" },
+  ]);
+  const [correctOptionId, setCorrectOptionId] = useState("a");
+  const [savingQuestion, setSavingQuestion] = useState(false);
+
+  // Bulk JSON Import State
+  const [bulkJsonText, setBulkJsonText] = useState("");
+  const [importingJson, setImportingJson] = useState(false);
+  const [importFeedback, setImportFeedback] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
+  // Quiz Builder State
+  const [quizTitle, setQuizTitle] = useState("");
+  const [accessCode, setAccessCode] = useState("");
+  const [timeLimitMin, setTimeLimitMin] = useState(15);
+  const [perQuestionSec, setPerQuestionSec] = useState<string>("");
+  const [selectedQuestionIds, setSelectedQuestionIds] = useState<string[]>([]);
+  const [maxStrikes, setMaxStrikes] = useState(3);
+  const [requireFullscreen, setRequireFullscreen] = useState(true);
+  const [canvasRendering, setCanvasRendering] = useState(true);
+  const [dynamicWatermark, setDynamicWatermark] = useState(true);
+  const [shuffleQuestions, setShuffleQuestions] = useState(true);
+  const [shuffleOptions, setShuffleOptions] = useState(true);
+  const [blockMobile, setBlockMobile] = useState(true);
+  const [savingQuiz, setSavingQuiz] = useState(false);
+  const [negativeMarking, setNegativeMarking] = useState<
+  "none" | "0.25" | "0.33" | "0.5" | "auto"
+>("none");
+  const [drawCount, setDrawCount] = useState("");
+  const [allowlistText, setAllowlistText] = useState("");
+
+  const loadData = useCallback(async () => {
+    try {
+      const [qRes, quizRes] = await Promise.all([
+        fetch("/api/admin/questions"),
+        fetch("/api/admin/quizzes"),
+      ]);
+
+      if (qRes.status === 401 || quizRes.status === 401) {
+        setUnlocked(false);
+        return;
+      }
+
+      if (!qRes.ok || !quizRes.ok) {
+        setAuthError(
+          `Server error (${qRes.status}/${quizRes.status}). Check database logs.`
+        );
+        setUnlocked(false);
+        return;
+      }
+
+      const qData = await qRes.json();
+      const quizData = await quizRes.json();
+      setQuestions(qData.questions ?? []);
+      setQuizzes(quizData.quizzes ?? []);
+      setAuthError("");
+      setUnlocked(true);
+    } catch {
+      setAuthError("Network error while connecting to Admin API.");
+      setUnlocked(false);
+    } finally {
+      setCheckingAuth(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    // Remove any legacy secret saved in sessionStorage from older builds
+    sessionStorage.removeItem("examlock_admin_secret");
+    void loadData();
+  }, [loadData]);
+
+  const handleUnlock = async (e: React.FormEvent) => {
+  e.preventDefault();
+  setAuthError("");
+  setUnlocking(true);
+
+  try {
+    const res = await fetch("/api/admin/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: adminUsername.trim(),
+        secret: adminSecret.trim(),
+      }),
+    });
+
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      setAuthError(data.error ?? "Authentication failed.");
+      return;
+    }
+
+    setAdminUsername("");
+    setAdminSecret("");
+    await loadData();
+  } finally {
+    setUnlocking(false);
+  }
+};
+
+  const handleLogout = async () => {
+    await fetch("/api/admin/logout", { method: "POST" });
+    setUnlocked(false);
+    setQuestions([]);
+    setQuizzes([]);
+    setAuthError("");
+  };
+
+  const handleCreateQuestion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (questionType !== "MCQ") return;
+    if (options.some((o) => !o.text.trim())) {
+      alert("Please fill in all 4 MCQ options.");
+      return;
+    }
+
+    setSavingQuestion(true);
+    try {
+      const res = await fetch("/api/admin/questions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subject: subject.trim(),
+          type: "MCQ",
+          prompt: prompt.trim(),
+          payload: options.map((o) => ({ id: o.id, text: o.text.trim() })),
+          correctAnswer: { optionId: correctOptionId },
+          points: Number(points) || 1,
+        }),
+      });
+
+      if (res.status === 401) {
+        setUnlocked(false);
+        return;
+      }
+
+      if (res.ok) {
+        setPrompt("");
+        setOptions([
+          { id: "a", text: "" },
+          { id: "b", text: "" },
+          { id: "c", text: "" },
+          { id: "d", text: "" },
+        ]);
+        await loadData();
+      }
+    } finally {
+      setSavingQuestion(false);
+    }
+  };
+
+  const handleBulkFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      setBulkJsonText(String(event.target?.result ?? ""));
+      setImportFeedback(null);
+    };
+    reader.readAsText(file);
+  };
+
+  const handleBulkImportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bulkJsonText.trim()) return;
+
+    setImportingJson(true);
+    setImportFeedback(null);
+
+    try {
+      const parsedPayload = JSON.parse(bulkJsonText);
+      const res = await fetch("/api/admin/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(parsedPayload),
+      });
+
+      if (res.status === 401) {
+        setUnlocked(false);
+        return;
+      }
+
+      const rawResponse = await res.text();
+      let data: {
+        error?: string;
+        importedCount?: number;
+        quiz?: { title: string; accessCode: string } | null;
+      } = {};
+
+      if (rawResponse) {
+        try {
+          data = JSON.parse(rawResponse);
+        } catch {
+          setImportFeedback({
+            ok: false,
+            message: `Server returned non-JSON response (HTTP ${res.status}). Check logs.`,
+          });
+          return;
+        }
+      }
+
+      if (!res.ok) {
+        setImportFeedback({
+          ok: false,
+          message: data.error ?? `Import failed with HTTP ${res.status}.`,
+        });
+        return;
+      }
+
+      const quizMsg = data.quiz
+        ? ` and published quiz "${data.quiz.title}" (Access Code: ${data.quiz.accessCode})`
+        : " into the Question Bank";
+
+      setImportFeedback({
+        ok: true,
+        message: `Successfully imported ${data.importedCount ?? 0} questions${quizMsg}.`,
+      });
+      setBulkJsonText("");
+      await loadData();
+    } catch (err) {
+      setImportFeedback({
+        ok: false,
+        message:
+          err instanceof Error
+            ? `JSON Parse Error: ${err.message}`
+            : "Invalid JSON format.",
+      });
+    } finally {
+      setImportingJson(false);
+    }
+  };
+
+  const handleDeleteQuestion = async (id: string) => {
+    const res = await fetch(`/api/admin/questions?id=${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+
+    if (res.status === 401) {
+      setUnlocked(false);
+      return;
+    }
+
+    setSelectedQuestionIds((prev) => prev.filter((item) => item !== id));
+    await loadData();
+  };
+
+  const toggleQuestionSelection = (id: string) => {
+    setSelectedQuestionIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleCreateQuiz = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedQuestionIds.length === 0) {
+      alert("Select at least one question from the bank.");
+      return;
+    }
+
+    setSavingQuiz(true);
+    try {
+      const res = await fetch("/api/admin/quizzes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: quizTitle.trim(),
+          accessCode: accessCode.trim().toUpperCase(),
+          timeLimitSec: Math.max(1, Number(timeLimitMin)) * 60,
+          perQuestionSec: perQuestionSec ? Number(perQuestionSec) : null,
+          questionIds: selectedQuestionIds,
+          securityConfig: {
+            maxStrikes: Number(maxStrikes),
+            requireFullscreen,
+            canvasRendering,
+            dynamicWatermark,
+            shuffleQuestions,
+            shuffleOptions,
+            blockMobile,
+            allowBacktrack: false,
+            negativeMarking,
+            drawCount: drawCount.trim() ? Number(drawCount) : null,
+            allowedStudentIds: allowlistText
+           .split(/[\r\n,;]+/)
+           .map((s) => s.trim())
+           .filter(Boolean),
+          },
+        }),
+      });
+
+      if (res.status === 401) {
+        setUnlocked(false);
+        return;
+      }
+
+      if (res.ok) {
+        setQuizTitle("");
+        setAccessCode("");
+        setSelectedQuestionIds([]);
+        setActiveTab("logs");
+        await loadData();
+      } else {
+        const err = await res.json();
+        alert(`Failed to create quiz: ${JSON.stringify(err.error)}`);
+      }
+    } finally {
+      setSavingQuiz(false);
+    }
+  };
+
+  const handleDownloadGradebook = async (
+    quiz: QuizRecord,
+    format: "csv" | "xlsx"
+  ) => {
+    const key = `${quiz.id}-${format}`;
+    setExportingKey(key);
+    try {
+      const res = await fetch(
+        `/api/admin/quizzes/${encodeURIComponent(quiz.id)}/export?format=${format}`
+      );
+
+      if (res.status === 401) {
+        setUnlocked(false);
+        return;
+      }
+
+      if (!res.ok) {
+        alert("Failed to export gradebook.");
+        return;
+      }
+
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      const safeTitle = quiz.title
+        .replace(/[^a-zA-Z0-9_\-\s]/g, "")
+        .trim()
+        .replace(/\s+/g, "_");
+      link.href = url;
+      link.download = `${safeTitle}_${quiz.accessCode}_Marks.${format}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } finally {
+      setExportingKey(null);
+    }
+  };
+
+  const copyExamLink = (code: string) => {
+    const url = `${window.location.origin}/exam/${code}`;
+    void navigator.clipboard.writeText(url);
+    setCopiedCode(code);
+    setTimeout(() => setCopiedCode(null), 2000);
+  };
+
+  if (checkingAuth) {
+    return (
+      <main className="min-h-screen bg-slate-950 text-slate-400 flex items-center justify-center p-6 text-sm">
+        Verifying instructor session...
+      </main>
+    );
+  }
+
+  if (!unlocked) {
+    return (
+      <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
+        <form
+          onSubmit={handleUnlock}
+          className="max-w-sm w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4"
+        >
+          <div className="flex items-center gap-2 text-sky-400 font-semibold">
+            <Lock className="w-5 h-5" />
+            <span>Instructor Studio Authentication</span>
+          </div>
+          <p className="text-xs text-slate-400">
+            Sign in with your instructor passphrase to establish a secure HttpOnly session.
+          </p>
+ 	  <input
+  type="text"
+  value={adminUsername}
+  onChange={(e) => setAdminUsername(e.target.value)}
+  placeholder="Admin Username"
+  autoComplete="username"
+  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-sky-500"
+  required
+/>
+          <input
+            type="password"
+            value={adminSecret}
+            onChange={(e) => setAdminSecret(e.target.value)}
+            placeholder="Enter Admin Passphrase"
+            autoComplete="current-password"
+            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-sky-500"
+            required
+          />
+          {authError && <p className="text-xs text-rose-400">{authError}</p>}
+          <button
+            type="submit"
+            disabled={unlocking}
+            className="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition disabled:opacity-50"
+          >
+            {unlocking ? "Verifying..." : "Unlock Studio"}
+          </button>
+        </form>
+      </main>
+    );
+  }
+
+  const subjects = Array.from(new Set(questions.map((q) => q.subject)));
+  const filteredQuestions =
+    subjectFilter === "ALL"
+      ? questions
+      : questions.filter((q) => q.subject === subjectFilter);
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100">
+      <header className="border-b border-slate-800 bg-slate-900/70 sticky top-0 z-30 backdrop-blur">
+        <div className="max-w-6xl mx-auto px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5 font-bold text-lg">
+            <ShieldCheck className="w-6 h-6 text-sky-400" />
+            <span>ExamLock Studio</span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <nav className="flex flex-wrap items-center gap-2 bg-slate-950 p-1 rounded-xl border border-slate-800">
+              <button
+                onClick={() => setActiveTab("bank")}
+                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-medium transition ${
+                  activeTab === "bank"
+                    ? "bg-sky-500 text-slate-950"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <ClipboardList className="w-4 h-4" />
+                Question Bank ({questions.length})
+              </button>
+              <button
+                onClick={() => setActiveTab("import")}
+                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-medium transition ${
+                  activeTab === "import"
+                    ? "bg-sky-500 text-slate-950"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <Upload className="w-4 h-4" />
+                Bulk JSON Import
+              </button>
+              <button
+                onClick={() => setActiveTab("builder")}
+                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-medium transition ${
+                  activeTab === "builder"
+                    ? "bg-sky-500 text-slate-950"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <Sliders className="w-4 h-4" />
+                Quiz Builder
+              </button>
+              <button
+                onClick={() => setActiveTab("logs")}
+                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-medium transition ${
+                  activeTab === "logs"
+                    ? "bg-sky-500 text-slate-950"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <Activity className="w-4 h-4" />
+                Quizzes & Exports ({quizzes.length})
+              </button>
+            </nav>
+
+            <button
+              onClick={() => void handleLogout()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-xs font-semibold transition"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto p-6">
+        {activeTab === "bank" && (
+          <div className="grid lg:grid-cols-12 gap-6">
+            <form
+              onSubmit={handleCreateQuestion}
+              className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 h-fit"
+            >
+              <h2 className="text-lg font-bold text-white">Add Question to Bank</h2>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Subject</label>
+                  <input
+                    type="text"
+                    value={subject}
+                    onChange={(e) => setSubject(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Format Module</label>
+                  <select
+                    value={questionType}
+                    onChange={(e) => setQuestionType(e.target.value as "MCQ" | "ESSAY")}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm"
+                  >
+                    <option value="MCQ">Multiple Choice (MCQ)</option>
+                    <option value="ESSAY" disabled>
+                      Essay / Long Answer (Phase 2)
+                    </option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Question Prompt</label>
+                <textarea
+                  rows={3}
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  placeholder="Enter the question text..."
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm"
+                  required
+                />
+              </div>
+
+              <div className="space-y-2.5">
+                <label className="block text-xs text-slate-400">
+                  Options (select radio for the correct answer)
+                </label>
+                {options.map((opt, idx) => (
+                  <div key={opt.id} className="flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name="correctOption"
+                      checked={correctOptionId === opt.id}
+                      onChange={() => setCorrectOptionId(opt.id)}
+                      className="accent-sky-400 w-4 h-4"
+                    />
+                    <span className="text-xs font-mono uppercase text-slate-400 w-4">
+                      {opt.id}.
+                    </span>
+                    <input
+                      type="text"
+                      value={opt.text}
+                      onChange={(e) => {
+                        const updated = [...options];
+                        updated[idx] = { ...opt, text: e.target.value };
+                        setOptions(updated);
+                      }}
+                      placeholder={`Option ${opt.id.toUpperCase()}`}
+                      className="flex-1 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-sm"
+                      required
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-between pt-2">
+                <div className="flex items-center gap-2">
+                  <label className="text-xs text-slate-400">Points:</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={points}
+                    onChange={(e) => setPoints(Number(e.target.value))}
+                    className="w-16 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-sm"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingQuestion}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition disabled:opacity-50"
+                >
+                  <Plus className="w-4 h-4" />
+                  {savingQuestion ? "Saving..." : "Save to Bank"}
+                </button>
+              </div>
+            </form>
+
+            <div className="lg:col-span-7 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-bold text-white">Stored Questions</h2>
+                <select
+                  value={subjectFilter}
+                  onChange={(e) => setSubjectFilter(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs"
+                >
+                  <option value="ALL">All Subjects ({questions.length})</option>
+                  {subjects.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {filteredQuestions.length === 0 ? (
+                <div className="bg-slate-900/50 border border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-400">
+                  No questions in this filter yet. Add one manually or use Bulk JSON Import.
+                </div>
+              ) : (
+                filteredQuestions.map((q) => (
+                  <div
+                    key={q.id}
+                    className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 mb-1">
+                          <span className="px-2 py-0.5 rounded bg-sky-500/10 text-sky-400 text-xs font-medium">
+                            {q.subject}
+                          </span>
+                          <span className="text-xs font-mono text-slate-500">
+                            {q.type} • {q.points} pt{q.points > 1 ? "s" : ""}
+                          </span>
+                        </div>
+                        <p className="text-sm font-medium text-white whitespace-pre-wrap break-words">
+                          {q.prompt}
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => void handleDeleteQuestion(q.id)}
+                        className="p-1.5 text-slate-500 hover:text-rose-400 transition shrink-0"
+                        title="Delete question"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="grid sm:grid-cols-2 gap-1.5 text-xs">
+                      {Array.isArray(q.payload) &&
+                        q.payload.map((opt) => {
+                          const isCorrect = q.correctAnswer?.optionId === opt.id;
+                          return (
+                            <div
+                              key={opt.id}
+                              className={`px-2.5 py-1.5 rounded border whitespace-pre-wrap break-words ${
+                                isCorrect
+                                  ? "bg-emerald-500/10 border-emerald-500/40 text-emerald-300"
+                                  : "bg-slate-950/60 border-slate-800 text-slate-400"
+                              }`}
+                            >
+                              <span className="font-mono uppercase mr-1.5">{opt.id}.</span>
+                              {opt.text}
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {activeTab === "import" && (
+          <div className="max-w-3xl mx-auto bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-white">Bulk JSON Quiz & Question Importer</h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Upload a <code className="text-slate-200">.json</code> file or paste structured JSON
+                  to import questions and optionally publish a ready-to-use exam in one click.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkJsonText(SAMPLE_BULK_JSON);
+                  setImportFeedback(null);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs text-sky-400 font-medium transition"
+              >
+                Load Sample Template
+              </button>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer transition">
+                <Upload className="w-4 h-4 text-sky-400" />
+                Choose .json File
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleBulkFileUpload}
+                  className="hidden"
+                />
+              </label>
+              <span className="text-xs text-slate-500">
+                Include the optional <code className="text-slate-300">&quot;quiz&quot;</code> block to
+                auto-publish an exam code immediately.
+              </span>
+            </div>
+
+            <form onSubmit={handleBulkImportSubmit} className="space-y-4">
+              <textarea
+                rows={16}
+                value={bulkJsonText}
+                onChange={(e) => setBulkJsonText(e.target.value)}
+                placeholder='Paste JSON here (click "Load Sample Template" above to see the exact schema)...'
+                className="w-full p-4 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
+                required
+              />
+
+              {importFeedback && (
+                <div
+                  className={`p-3.5 rounded-xl border text-xs ${
+                    importFeedback.ok
+                      ? "bg-emerald-500/10 border-emerald-500/40 text-emerald-300"
+                      : "bg-rose-500/10 border-rose-500/40 text-rose-300"
+                  }`}
+                >
+                  {importFeedback.message}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={importingJson}
+                className="w-full py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm transition disabled:opacity-50"
+              >
+                {importingJson ? "Importing Batch..." : "Import Questions & Publish"}
+              </button>
+            </form>
+          </div>
+        )}
+
+        {activeTab === "builder" && (
+          <form onSubmit={handleCreateQuiz} className="grid lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 h-fit">
+              <h2 className="text-lg font-bold text-white">Exam & Lockdown Settings</h2>
+
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Exam Title</label>
+                <input
+                  type="text"
+                  value={quizTitle}
+                  onChange={(e) => setQuizTitle(e.target.value)}
+                  placeholder="e.g. Midterm Database Assessment"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm"
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Access Code</label>
+                  <input
+                    type="text"
+                    value={accessCode}
+                    onChange={(e) => setAccessCode(e.target.value)}
+                    placeholder="DB-2026"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono uppercase"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Total Time (Minutes)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={240}
+                    value={timeLimitMin}
+                    onChange={(e) => setTimeLimitMin(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Per-Question Sec (Optional)
+                  </label>
+                  <input
+                    type="number"
+                    min={5}
+                    value={perQuestionSec}
+                    onChange={(e) => setPerQuestionSec(e.target.value)}
+                    placeholder="No limit"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Max Violation Strikes
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={maxStrikes}
+                    onChange={(e) => setMaxStrikes(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm"
+                  />
+                </div>
+              </div>
+<div className="grid grid-cols-2 gap-3">
+             <div>
+               <label className="block text-xs text-slate-400 mb-1">
+                 Negative Marking Penalty
+               </label>
+               <select
+                 value={negativeMarking}
+                 onChange={(e) =>
+                   setNegativeMarking(
+                     e.target.value as "none" | "0.25" | "0.33" | "0.5" | "auto"
+                   )
+                 }
+                 className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white"
+               >
+                 <option value="none">Off (0 penalty)</option>
+                 <option value="0.25">Gentle (-0.25x pts)</option>
+                 <option value="0.33">Neutral (-0.33x pts)</option>
+                 <option value="0.5">Strict Anti-50/50 (-0.50x pts)</option>
+                 <option value="auto">Auto: -1 / (choices - 1)</option>
+               </select>
+             </div>
+             <div>
+               <label className="block text-xs text-slate-400 mb-1">
+                 Random Pool Draw (Optional)
+               </label>
+               <input
+                 type="number"
+                 min={1}
+                 max={selectedQuestionIds.length || undefined}
+                 value={drawCount}
+                 onChange={(e) => setDrawCount(e.target.value)}
+                 placeholder={`All (${selectedQuestionIds.length || 0})`}
+                 className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm"
+               />
+             </div>
+           </div>
+
+           <div>
+             <div className="flex items-center justify-between mb-1">
+               <label className="block text-xs text-slate-400">
+                 Authorized Student IDs (Optional Roster Allowlist)
+               </label>
+               {allowlistText.trim() && (
+                 <span className="text-[11px] font-mono text-sky-400">
+                   {
+                     allowlistText
+                       .split(/[\r\n,;]+/)
+                       .map((s) => s.trim())
+                       .filter(Boolean).length
+                   }{" "}
+                   IDs
+                 </span>
+               )}
+             </div>
+             <textarea
+               rows={3}
+               value={allowlistText}
+               onChange={(e) => setAllowlistText(e.target.value)}
+               placeholder="Paste Student IDs (one per line or comma-separated). Leave blank to allow any Student ID."
+               className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-white"
+             />
+           </div>
+              <div className="space-y-2 pt-2 border-t border-slate-800 text-sm">
+                {[
+                  {
+                    label: "Enforce Fullscreen Mode",
+                    checked: requireFullscreen,
+                    onChange: setRequireFullscreen,
+                  },
+                  {
+                    label: "Render Prompts on Anti-Scraping Canvas",
+                    checked: canvasRendering,
+                    onChange: setCanvasRendering,
+                  },
+                  {
+                    label: "Tile Dynamic Student Watermark",
+                    checked: dynamicWatermark,
+                    onChange: setDynamicWatermark,
+                  },
+                  {
+                    label: "Shuffle Question Order per Student",
+                    checked: shuffleQuestions,
+                    onChange: setShuffleQuestions,
+                  },
+                  {
+                    label: "Shuffle MCQ Answer Choices",
+                    checked: shuffleOptions,
+                    onChange: setShuffleOptions,
+                  },
+		  {
+                 label: "Desktop-Only Mode (Block Phones & Tablets)",
+                 checked: blockMobile,
+                 onChange: setBlockMobile,
+                  },
+                ].map((toggle) => (
+                  <label
+                    key={toggle.label}
+                    className="flex items-center justify-between py-1 cursor-pointer"
+                  >
+                    <span className="text-slate-300 text-xs">{toggle.label}</span>
+                    <input
+                      type="checkbox"
+                      checked={toggle.checked}
+                      onChange={(e) => toggle.onChange(e.target.checked)}
+                      className="accent-sky-400 w-4 h-4"
+                    />
+                  </label>
+                ))}
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingQuiz}
+                className="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition disabled:opacity-50"
+              >
+                {savingQuiz
+                  ? "Publishing..."
+                  : `Publish Exam (${selectedQuestionIds.length} Selected)`}
+              </button>
+            </div>
+
+            <div className="lg:col-span-7 space-y-3">
+              <h2 className="text-lg font-bold text-white">
+                Select Questions from Bank ({selectedQuestionIds.length} chosen)
+              </h2>
+              {questions.map((q) => {
+                const checked = selectedQuestionIds.includes(q.id);
+                return (
+                  <div
+                    key={q.id}
+                    onClick={() => toggleQuestionSelection(q.id)}
+                    className={`p-4 rounded-xl border cursor-pointer transition flex items-start gap-3 ${
+                      checked
+                        ? "bg-sky-500/10 border-sky-500/50"
+                        : "bg-slate-900 border-slate-800 hover:border-slate-700"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => {}}
+                      className="mt-1 accent-sky-400 w-4 h-4"
+                    />
+                    <div className="min-w-0">
+                      <span className="text-xs text-sky-400 font-medium">{q.subject}</span>
+                      <p className="text-sm text-white mt-0.5 whitespace-pre-wrap break-words">
+                        {q.prompt}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </form>
+        )}
+
+        {activeTab === "logs" && (
+          <div className="space-y-6">
+            {quizzes.length === 0 ? (
+              <div className="bg-slate-900/50 border border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-400">
+                No exams published yet. Use Quiz Builder or Bulk JSON Import to create one.
+              </div>
+            ) : (
+              quizzes.map((quiz) => (
+                <div
+                  key={quiz.id}
+                  className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+                    <div>
+                      <div className="flex items-center gap-2.5">
+                        <h3 className="text-lg font-bold text-white">{quiz.title}</h3>
+                        <span className="px-2.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/30 text-sky-300 font-mono text-xs">
+                          {quiz.accessCode}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-400 mt-1">
+                        {quiz._count.questions} questions • {Math.round(quiz.timeLimitSec / 60)}{" "}
+                        min limit • {quiz._count.attempts} total attempts
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={() => void handleDownloadGradebook(quiz, "csv")}
+                        disabled={exportingKey === `${quiz.id}-csv`}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 transition disabled:opacity-50"
+                      >
+                        <Download className="w-3.5 h-3.5 text-amber-400" />
+                        {exportingKey === `${quiz.id}-csv` ? "Exporting..." : "Download CSV"}
+                      </button>
+
+                      <button
+                        onClick={() => void handleDownloadGradebook(quiz, "xlsx")}
+                        disabled={exportingKey === `${quiz.id}-xlsx`}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-semibold text-emerald-300 transition disabled:opacity-50"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        {exportingKey === `${quiz.id}-xlsx` ? "Exporting..." : "Download XLSX"}
+                      </button>
+
+                      <button
+                        onClick={() => copyExamLink(quiz.accessCode)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 transition"
+                      >
+                        {copiedCode === quiz.accessCode ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            Copied Link
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5 text-sky-400" />
+                            Copy Exam Link
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {quiz.attempts.length === 0 ? (
+                    <p className="text-xs text-slate-500">No student attempts recorded yet.</p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="text-slate-400 border-b border-slate-800">
+                          <tr>
+                            <th className="py-2 pr-4">Student</th>
+                            <th className="py-2 pr-4">Status</th>
+                            <th className="py-2 pr-4">Score</th>
+                            <th className="py-2 pr-4">Trust Score</th>
+                            <th className="py-2">Violation Telemetry</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70">
+                          {quiz.attempts.map((att) => (
+                            <tr key={att.id}>
+                              <td className="py-3 pr-4">
+                                <div className="font-medium text-white">{att.studentName}</div>
+                                <div className="text-slate-500 font-mono">
+                                  {att.studentIdentifier}
+                                </div>
+                              </td>
+                              <td className="py-3 pr-4">
+                                <span
+                                  className={`px-2 py-0.5 rounded font-mono ${
+                                    att.status === "TERMINATED"
+                                      ? "bg-rose-500/15 text-rose-300"
+                                      : att.status === "SUBMITTED"
+                                        ? "bg-emerald-500/15 text-emerald-300"
+                                        : "bg-amber-500/15 text-amber-300"
+                                  }`}
+                                >
+                                  {att.status}
+                                </span>
+                              </td>
+                              <td className="py-3 pr-4 font-mono text-slate-200">
+                                {att.score ?? "-"} / {att.maxScore ?? "-"}
+                              </td>
+                              <td className="py-3 pr-4">
+                                <span
+                                  className={`font-bold ${
+                                    att.trustScore >= 80
+                                      ? "text-emerald-400"
+                                      : att.trustScore >= 50
+                                        ? "text-amber-400"
+                                        : "text-rose-400"
+                                  }`}
+                                >
+                                  {att.trustScore}%
+                                </span>
+                              </td>
+                              <td className="py-3">
+                                {att.violations.length === 0 ? (
+                                  <span className="text-slate-500">Clean session</span>
+                                ) : (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {att.violations.map((v) => (
+                                      <span
+                                        key={v.id}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/30 text-rose-300 font-mono"
+                                      >
+                                        <AlertTriangle className="w-3 h-3" />
+                                        {v.type}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

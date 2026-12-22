@@ -10,6 +10,9 @@ import {
   XCircle,
   Maximize2,
   ArrowRight,
+  SkipForward,
+  AlertTriangle,
+  Laptop,
 } from "lucide-react";
 import { useLockdownGuard } from "@/hooks/useLockdownGuard";
 import { CanvasQuestion } from "@/components/lockdown/CanvasQuestion";
@@ -33,14 +36,43 @@ interface SecurityConfig {
   requireFullscreen: boolean;
   canvasRendering: boolean;
   dynamicWatermark: boolean;
+  negativeMarking?: string;
+  blockMobile?: boolean;
 }
-
+interface LobbyInfo {
+  title: string;
+  description: string | null;
+  timeLimitSec: number;
+  perQuestionSec: number | null;
+  questionCount: number;
+  negativeMarking: string;
+  blockMobile: boolean;
+  requireFullscreen: boolean;
+  maxStrikes: number;
+  hasAllowlist: boolean;
+}
 interface FinalReceipt {
   status: string;
   score: number | null;
   maxScore: number | null;
   trustScore: number;
   violationCount: number;
+  correctCount?: number;
+  wrongCount?: number;
+  skippedCount?: number;
+  unansweredCount?: number;
+}
+function negRule(m?: string) {
+  if (m === "0.25") return "Wrong: -0.25x pts | Skip: 0 pts";
+  if (m === "0.33") return "Wrong: -0.33x pts | Skip: 0 pts";
+  if (m === "0.5") return "Wrong: -0.50x pts | Skip: 0 pts";
+  if (m === "auto") return "Wrong: -1/(choices - 1) pts | Skip: 0 pts";
+  return null;
+}
+function qPenalty(m: string | undefined, q: ActiveQuestion | null) {
+  if (!q || q.type !== "MCQ" || !m || m === "none") return 0;
+  const r = m === "0.25" ? 0.25 : m === "0.33" ? 0.33 : m === "0.5" ? 0.5 : m === "auto" && Array.isArray(q.payload) && q.payload.length > 1 ? 1 / (q.payload.length - 1) : 0;
+  return r > 0 ? Number((q.points * r).toFixed(2)) : 0;
 }
 
 function ExamRunnerContent() {
@@ -48,6 +80,8 @@ function ExamRunnerContent() {
   const accessCode = decodeURIComponent(params.code ?? "").toUpperCase();
 
   const [stage, setStage] = useState<"checkin" | "active" | "finished">("checkin");
+  const [lobbyInfo, setLobbyInfo] = useState<LobbyInfo | null>(null);
+  const [lobbyError, setLobbyError] = useState("");
   const [studentName, setStudentName] = useState("");
   const [studentIdentifier, setStudentIdentifier] = useState("");
   const [startError, setStartError] = useState("");
@@ -75,7 +109,20 @@ function ExamRunnerContent() {
 
   const [receipt, setReceipt] = useState<FinalReceipt | null>(null);
 
+  useEffect(() => {
+    if (stage !== "checkin" || !accessCode) return;
+    let ok = true;
+    fetch("/api/exam/info?code=" + encodeURIComponent(accessCode)).then(async (r) => {
+      if (!ok) return;
+      if (!r.ok) { const e = await r.json().catch(() => ({})); setLobbyError(e.error ?? "Invalid or inactive exam code."); return; }
+      setLobbyInfo((await r.json()) as LobbyInfo);
+      setLobbyError("");
+    }).catch(() => {});
+    return () => { ok = false; };
+  }, [accessCode, stage]);
+
   const handleTerminated = useCallback(() => {
+    setQuestionRemainingSec(null);
     setReceipt({
       status: "TERMINATED",
       score: 0,
@@ -98,6 +145,7 @@ function ExamRunnerContent() {
     });
 
   const finalizeExam = useCallback(async (idToSubmit: string) => {
+    setQuestionRemainingSec(null);
     const res = await fetch(`/api/exam/attempts/${idToSubmit}/submit`, {
       method: "POST",
     });
@@ -163,15 +211,16 @@ function ExamRunnerContent() {
     }
   };
 
-  const handleNextOrSubmit = useCallback(async () => {
+  const handleNextOrSubmit = useCallback(async (forceSkip = false) => {
     if (!question || submittingAnswer) return;
     setSubmittingAnswer(true);
 
     try {
-      const responsePayload =
-        question.type === "MCQ"
-          ? { optionId: selectedOption }
-          : { text: essayDraft };
+      const responsePayload = forceSkip
+        ? { skipped: true }
+        : question.type === "MCQ"
+          ? selectedOption ? { optionId: selectedOption } : { skipped: true }
+          : essayDraft.trim() ? { text: essayDraft } : { skipped: true };
 
       const res = await fetch(`/api/exam/attempts/${attemptId}/answer`, {
         method: "POST",
@@ -227,23 +276,14 @@ function ExamRunnerContent() {
     return () => clearInterval(timer);
   }, [attemptId, expiresAtMs, finalizeExam, stage]);
 
-  // Optional Per-Question Countdown Timer
   useEffect(() => {
-    if (stage !== "active" || questionRemainingSec === null) return;
-
-    const qTimer = setInterval(() => {
-      setQuestionRemainingSec((prev) => {
-        if (prev === null) return null;
-        if (prev <= 1) {
-          void handleNextOrSubmit();
-          return perQuestionSec;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
-    return () => clearInterval(qTimer);
-  }, [handleNextOrSubmit, perQuestionSec, questionRemainingSec, stage]);
+    if (stage !== "active" || questionRemainingSec === null || questionRemainingSec <= 0) return;
+    const t = setInterval(() => setQuestionRemainingSec((v) => (v === null ? null : v <= 1 ? 0 : v - 1)), 1000);
+    return () => clearInterval(t);
+  }, [questionRemainingSec, stage]);
+  useEffect(() => {
+    if (stage === "active" && questionRemainingSec === 0 && !submittingAnswer) void handleNextOrSubmit(false);
+  }, [handleNextOrSubmit, questionRemainingSec, stage, submittingAnswer]);
 
   const formatTime = (totalSec: number) => {
     const mins = Math.floor(totalSec / 60);
@@ -259,14 +299,27 @@ function ExamRunnerContent() {
             <span className="px-2.5 py-1 rounded bg-sky-500/10 border border-sky-500/30 text-sky-300 font-mono text-xs">
               EXAM CODE: {accessCode}
             </span>
-            <h1 className="text-2xl font-bold text-white mt-3">
-              Strict Lockdown Check-In
-            </h1>
-            <p className="text-sm text-slate-400 mt-1">
-              Once started, fullscreen mode is enforced. Switching tabs, exiting fullscreen,
-              or pressing PrintScreen logs a violation strike.
-            </p>
+            <h1 className="text-2xl font-bold text-white mt-3">{lobbyInfo?.title ?? "Strict Lockdown Check-In"}</h1>
+            <p className="text-sm text-slate-400 mt-1">{lobbyInfo?.description || "Once started, fullscreen mode is enforced. Switching tabs, exiting fullscreen, or pressing PrintScreen logs a violation strike."}</p>
           </div>
+          {lobbyError && <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">{lobbyError}</div>}
+          {lobbyInfo && (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap gap-2 text-xs">
+                <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">{lobbyInfo.questionCount} Questions</span>
+                <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">{Math.round(lobbyInfo.timeLimitSec / 60)} min limit</span>
+                <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">Max {lobbyInfo.maxStrikes} strikes</span>
+                {lobbyInfo.blockMobile && <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/10 border border-sky-500/30 text-sky-300"><Laptop className="w-3.5 h-3.5" />Desktop Only</span>}
+                {lobbyInfo.hasAllowlist && <span className="px-2.5 py-1 rounded-lg bg-indigo-500/10 border border-indigo-500/30 text-indigo-300">Roster Verified</span>}
+              </div>
+              {negRule(lobbyInfo.negativeMarking) && (
+                <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-2.5 text-xs text-amber-200">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div><p className="font-semibold text-amber-300">Negative Marking Enabled</p><p className="text-amber-200/80 mt-0.5">{negRule(lobbyInfo.negativeMarking)}. Use Skip if unsure. Scores floor at 0.</p></div>
+                </div>
+              )}
+            </div>
+          )}
 
           <form onSubmit={handleStartExam} className="space-y-4">
             <div>
@@ -304,7 +357,7 @@ function ExamRunnerContent() {
 
             <button
               type="submit"
-              disabled={starting}
+              disabled={starting || Boolean(lobbyError)}
               className="w-full py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm transition flex items-center justify-center gap-2"
             >
               <Lock className="w-4 h-4" />
@@ -348,18 +401,25 @@ function ExamRunnerContent() {
               </div>
               <div>
                 <span className="text-slate-500 block">Trust Score</span>
-                <span className="text-lg font-bold text-sky-400">
-                  {receipt.trustScore}%
-                </span>
+                <span className="text-lg font-bold text-sky-400">{receipt.trustScore}%</span>
               </div>
             </div>
           )}
+          {typeof receipt?.correctCount === "number" && (
+            <div className="grid grid-cols-3 gap-2.5 bg-slate-950 p-3.5 rounded-xl border border-slate-800 text-xs">
+              <div><span className="text-slate-500 block">Correct</span><span className="text-base font-bold text-emerald-400">{receipt.correctCount}</span></div>
+              <div><span className="text-slate-500 block">Wrong</span><span className="text-base font-bold text-rose-400">{receipt.wrongCount ?? 0}</span></div>
+              <div><span className="text-slate-500 block">Skipped</span><span className="text-base font-bold text-amber-300">{receipt.skippedCount ?? 0}</span></div>
+            </div>
+          )}
+          {(receipt?.unansweredCount ?? 0) > 0 && <p className="text-xs text-slate-500">Unreached questions: {receipt?.unansweredCount} (0 pts)</p>}
         </div>
       </main>
     );
   }
 
   const isLastQuestion = currentIndex + 1 >= totalQuestions;
+  const currentPenalty = qPenalty(securityConfig.negativeMarking, question);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 select-none relative">
@@ -495,24 +555,12 @@ function ExamRunnerContent() {
               />
             )}
 
-            <div className="flex justify-end pt-2">
-              <button
-                type="button"
-                disabled={
-                  submittingAnswer ||
-                  (question.type === "MCQ" && !selectedOption) ||
-                  (question.type === "ESSAY" && !essayDraft.trim())
-                }
-                onClick={() => void handleNextOrSubmit()}
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm transition disabled:opacity-40"
-              >
-                {submittingAnswer
-                  ? "Saving..."
-                  : isLastQuestion
-                    ? "Submit Final Exam"
-                    : "Save & Next Question"}
-                <ArrowRight className="w-4 h-4" />
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <div>{currentPenalty > 0 && <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-medium"><AlertTriangle className="w-3.5 h-3.5" />Wrong: -{currentPenalty} pts | Skip: 0 pts</span>}</div>
+              <div className="flex items-center gap-3 ml-auto">
+                <button type="button" disabled={submittingAnswer} onClick={() => void handleNextOrSubmit(true)} className="inline-flex items-center gap-1.5 px-4 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 font-semibold text-sm transition disabled:opacity-40"><SkipForward className="w-4 h-4" />Skip (0 pts)</button>
+                <button type="button" disabled={submittingAnswer || (question.type === "MCQ" && !selectedOption) || (question.type === "ESSAY" && !essayDraft.trim())} onClick={() => void handleNextOrSubmit(false)} className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm transition disabled:opacity-40">{submittingAnswer ? "Saving..." : isLastQuestion ? "Submit Final Exam" : "Save & Next Question"}<ArrowRight className="w-4 h-4" /></button>
+              </div>
             </div>
           </>
         )}
