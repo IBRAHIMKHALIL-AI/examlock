@@ -131,6 +131,7 @@ export async function POST(
     {
       completed: false,
       currentIndex: nextIndex,
+    expiresAt: attempt.expiresAt,
       question: nextQuestion,
     },
     { headers: { "Cache-Control": "no-store" } }

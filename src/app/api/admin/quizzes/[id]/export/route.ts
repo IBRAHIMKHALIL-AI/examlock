@@ -11,6 +11,13 @@ function sanitizeFilename(name: string) {
     .slice(0, 60);
 }
 
+function formatDuration(totalSec: number) {
+  const safe = Math.max(0, Math.round(totalSec));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
 function compactText(text: string, maxLen: number) {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > maxLen ? `${flat.slice(0, maxLen - 3)}...` : flat;
@@ -50,7 +57,7 @@ export async function GET(
         orderBy: { startedAt: "asc" },
         include: {
           violations: true,
-          answers: { select: { questionId: true, isCorrect: true, response: true } },
+          answers: { select: { questionId: true, isCorrect: true, response: true, answeredAt: true } },
         },
       },
     },
@@ -79,6 +86,34 @@ export async function GET(
     const accuracyPct =
       attemptedCount > 0 ? Number(((correctCount / attemptedCount) * 100).toFixed(1)) : 0;
 
+    const sortedAns = [...att.answers].sort(
+      (a, b) => a.answeredAt.getTime() - b.answeredAt.getTime()
+    );
+    let sumDeltaSec = 0;
+    let fastCorrectCount = 0;
+    let prevMs = att.startedAt.getTime();
+    for (const ans of sortedAns) {
+      const curMs = ans.answeredAt.getTime();
+      const deltaSec = Math.max(0, (curMs - prevMs) / 1000);
+      sumDeltaSec += deltaSec;
+      if (ans.isCorrect === true && deltaSec < 3) fastCorrectCount++;
+      prevMs = curMs;
+    }
+    const endMs = att.submittedAt
+      ? att.submittedAt.getTime()
+      : sortedAns.length > 0
+        ? sortedAns[sortedAns.length - 1].answeredAt.getTime()
+        : att.startedAt.getTime();
+    const durationStr = formatDuration((endMs - att.startedAt.getTime()) / 1000);
+    const avgSecPerQ =
+      sortedAns.length > 0 ? Number((sumDeltaSec / sortedAns.length).toFixed(1)) : 0;
+    const speedFlag =
+      sortedAns.length === 0
+        ? "N/A"
+        : fastCorrectCount >= 2 || (fastCorrectCount >= 1 && avgSecPerQ < 4)
+          ? "FLAGGED (Rapid Answers)"
+          : "Normal";
+
     const counts: Record<string, number> = {};
     for (const v of att.violations) {
       counts[v.type] = (counts[v.type] ?? 0) + 1;
@@ -104,6 +139,10 @@ export async function GET(
       Wrong: wrongCount,
       Skipped: skippedCount,
       "Attempted Accuracy (%)": accuracyPct,
+      "Duration (mm:ss)": durationStr,
+      "Avg Sec / Q": avgSecPerQ,
+      "Fast Correct (<3s)": fastCorrectCount,
+      "Speed Flag": speedFlag,
       "Trust Score (%)": att.trustScore,
       "Total Violations": att.violationCount,
       "Violation Details": violationSummary,
@@ -132,6 +171,10 @@ export async function GET(
             Wrong: "",
             Skipped: "",
             "Attempted Accuracy (%)": "",
+            "Duration (mm:ss)": "",
+            "Avg Sec / Q": "",
+            "Fast Correct (<3s)": "",
+            "Speed Flag": "",
             "Trust Score (%)": "",
             "Total Violations": "",
             "Violation Details": "",
@@ -172,6 +215,10 @@ export async function GET(
     { wch: 10 },
     { wch: 10 },
     { wch: 22 },
+    { wch: 16 },
+    { wch: 13 },
+    { wch: 18 },
+    { wch: 24 },
     { wch: 16 },
     { wch: 16 },
     { wch: 32 },
@@ -236,6 +283,22 @@ export async function GET(
 
   // Sheet 3: Question Analytics (computed over finalized attempts only)
   const finalizedAttempts = quiz.attempts.filter((a) => a.status !== "IN_PROGRESS");
+  const qTimeTotals = new Map<string, { sum: number; count: number }>();
+  for (const att of finalizedAttempts) {
+    const sorted = [...att.answers].sort(
+      (a, b) => a.answeredAt.getTime() - b.answeredAt.getTime()
+    );
+    let prevMs = att.startedAt.getTime();
+    for (const ans of sorted) {
+      const curMs = ans.answeredAt.getTime();
+      const deltaSec = Math.max(0, (curMs - prevMs) / 1000);
+      const entry = qTimeTotals.get(ans.questionId) ?? { sum: 0, count: 0 };
+      entry.sum += deltaSec;
+      entry.count++;
+      qTimeTotals.set(ans.questionId, entry);
+      prevMs = curMs;
+    }
+  }
   const attemptAnswerMaps = finalizedAttempts.map((att) => ({
     orderSet: att.questionOrder.length > 0 ? new Set(att.questionOrder) : null,
     answersByQ: new Map(att.answers.map((ans) => [ans.questionId, ans])),
@@ -331,6 +394,10 @@ export async function GET(
       "Pass Rate (%)": passRate,
       "Wrong Rate (%)": wrongRate,
       "Skip Rate (%)": skipRate,
+      "Avg Sec / Q": (() => {
+        const t = qTimeTotals.get(q.id);
+        return t && t.count > 0 ? Number((t.sum / t.count).toFixed(1)) : 0;
+      })(),
       "Top Wrong Distractor": topDistractor,
       Diagnostic: diagnostic,
     };
@@ -354,6 +421,7 @@ export async function GET(
     { wch: 14 },
     { wch: 15 },
     { wch: 14 },
+    { wch: 13 },
     { wch: 36 },
     { wch: 22 },
   ];

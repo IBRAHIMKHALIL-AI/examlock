@@ -20,6 +20,8 @@ import {
   RotateCcw,
   Ban,
   RefreshCw,
+  CopyPlus,
+  Clock,
 } from "lucide-react";
 
 interface McqOption {
@@ -177,6 +179,8 @@ export default function AdminStudioPage() {
 >("none");
   const [drawCount, setDrawCount] = useState("");
   const [allowlistText, setAllowlistText] = useState("");
+  const [builderSubject, setBuilderSubject] = useState("ALL");
+  const [builderSearch, setBuilderSearch] = useState("");
 
   const loadData = useCallback(async () => {
     try {
@@ -266,6 +270,50 @@ export default function AdminStudioPage() {
       const res = await fetch(`/api/admin/quizzes/${quiz.id}?attemptId=${encodeURIComponent(att.id)}`, { method: "DELETE" });
       if (res.status === 401) { setUnlocked(false); return; }
       if (!res.ok) { alert("Failed to reset attempt."); return; }
+      await loadData();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDuplicateQuiz = async (quiz: QuizRecord) => {
+    const suggestedCode = quiz.accessCode + "-S2";
+    const newCode = window.prompt("New Access Code for duplicated section:", suggestedCode);
+    if (!newCode || !newCode.trim()) return;
+    const newTitle = window.prompt("New Quiz Title:", quiz.title + " (Section 2)");
+    if (!newTitle || !newTitle.trim()) return;
+
+    setBusyAction("clone-" + quiz.id);
+    try {
+      const res = await fetch("/api/admin/quizzes/" + quiz.id, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          accessCode: newCode.trim().toUpperCase(),
+          title: newTitle.trim(),
+        }),
+      });
+      if (res.status === 401) { setUnlocked(false); return; }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { alert(data.error ?? "Failed to duplicate quiz."); return; }
+      await loadData();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleExtendAttempt = async (quiz: QuizRecord, att: AttemptRecord, extraMinutes = 5) => {
+    if (!window.confirm(`Add +${extraMinutes} minutes to ${att.studentName}'s (${att.studentIdentifier}) active exam timer?`)) return;
+    setBusyAction("ext-" + att.id);
+    try {
+      const res = await fetch("/api/admin/quizzes/" + quiz.id, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ extendAttemptId: att.id, extraMinutes }),
+      });
+      if (res.status === 401) { setUnlocked(false); return; }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { alert(data.error ?? "Failed to extend timer."); return; }
       await loadData();
     } finally {
       setBusyAction(null);
@@ -1157,36 +1205,109 @@ export default function AdminStudioPage() {
             </div>
 
             <div className="lg:col-span-7 space-y-3">
-              <h2 className="text-lg font-bold text-white">
-                Select Questions from Bank ({selectedQuestionIds.length} chosen)
-              </h2>
-              {questions.map((q) => {
-                const checked = selectedQuestionIds.includes(q.id);
+              {(() => {
+                const subjects = Array.from(new Set(questions.map((q) => q.subject))).sort();
+                const term = builderSearch.trim().toLowerCase();
+                const shown = questions.filter((q) => {
+                  const subOk = builderSubject === "ALL" || q.subject === builderSubject;
+                  const txtOk =
+                    !term ||
+                    q.prompt.toLowerCase().includes(term) ||
+                    q.subject.toLowerCase().includes(term);
+                  return subOk && txtOk;
+                });
+                const shownIds = shown.map((q) => q.id);
+                const selectShown = () =>
+                  setSelectedQuestionIds((prev) => Array.from(new Set([...prev, ...shownIds])));
+                const clearShown = () => {
+                  const drop = new Set(shownIds);
+                  setSelectedQuestionIds((prev) => prev.filter((id) => !drop.has(id)));
+                };
+
                 return (
-                  <div
-                    key={q.id}
-                    onClick={() => toggleQuestionSelection(q.id)}
-                    className={`p-4 rounded-xl border cursor-pointer transition flex items-start gap-3 ${
-                      checked
-                        ? "bg-sky-500/10 border-sky-500/50"
-                        : "bg-slate-900 border-slate-800 hover:border-slate-700"
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => {}}
-                      className="mt-1 accent-sky-400 w-4 h-4"
-                    />
-                    <div className="min-w-0">
-                      <span className="text-xs text-sky-400 font-medium">{q.subject}</span>
-                      <p className="text-sm text-white mt-0.5 whitespace-pre-wrap break-words">
-                        {q.prompt}
-                      </p>
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="text-lg font-bold text-white">
+                        Select Questions ({selectedQuestionIds.length} chosen / {shown.length} shown)
+                      </h2>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={selectShown}
+                          disabled={shown.length === 0}
+                          className="px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-xs font-semibold text-sky-300 transition disabled:opacity-40"
+                        >
+                          Select All Shown ({shown.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={clearShown}
+                          disabled={shown.length === 0}
+                          className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-300 transition disabled:opacity-40"
+                        >
+                          Clear Shown
+                        </button>
+                      </div>
                     </div>
-                  </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <select
+                        value={builderSubject}
+                        onChange={(e) => setBuilderSubject(e.target.value)}
+                        className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                      >
+                        <option value="ALL">All Subjects ({questions.length})</option>
+                        {subjects.map((sub) => (
+                          <option key={sub} value={sub}>
+                            {sub} ({questions.filter((q) => q.subject === sub).length})
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        value={builderSearch}
+                        onChange={(e) => setBuilderSearch(e.target.value)}
+                        placeholder="Search prompts..."
+                        className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                      />
+                    </div>
+
+                    {shown.length === 0 ? (
+                      <div className="p-6 rounded-xl bg-slate-900/50 border border-slate-800 text-center text-xs text-slate-500">
+                        No questions match the current filter.
+                      </div>
+                    ) : (
+                      shown.map((q) => {
+                        const checked = selectedQuestionIds.includes(q.id);
+                        return (
+                          <div
+                            key={q.id}
+                            onClick={() => toggleQuestionSelection(q.id)}
+                            className={`p-4 rounded-xl border cursor-pointer transition flex items-start gap-3 ${
+                              checked
+                                ? "bg-sky-500/10 border-sky-500/50"
+                                : "bg-slate-900 border-slate-800 hover:border-slate-700"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {}}
+                              className="mt-1 accent-sky-400 w-4 h-4"
+                            />
+                            <div className="min-w-0">
+                              <span className="text-xs text-sky-400 font-medium">{q.subject}</span>
+                              <p className="text-sm text-white mt-0.5 whitespace-pre-wrap break-words">
+                                {q.prompt}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </>
                 );
-              })}
+              })()}
             </div>
           </form>
         )}
@@ -1298,6 +1419,15 @@ export default function AdminStudioPage() {
                       </button>
 
                       <button
+                        onClick={() => void handleDuplicateQuiz(quiz)}
+                        disabled={busyAction === "clone-" + quiz.id}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/40 text-xs font-semibold text-indigo-300 transition disabled:opacity-50"
+                      >
+                        <CopyPlus className="w-3.5 h-3.5" />
+                        {busyAction === "clone-" + quiz.id ? "Cloning..." : "Duplicate"}
+                      </button>
+
+                      <button
                         onClick={() => void handleToggleQuizActive(quiz)}
                         disabled={busyAction === "toggle-" + quiz.id}
                         className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition disabled:opacity-50 ${quiz.isActive ? "bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/40 text-amber-300" : "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-300"}`}
@@ -1390,14 +1520,24 @@ export default function AdminStudioPage() {
                               <td className="py-3 pl-4 text-right whitespace-nowrap">
                                 <div className="inline-flex items-center gap-1.5">
                                   {att.status === "IN_PROGRESS" && (
-                                    <button
-                                      onClick={() => void handleTerminateAttempt(quiz, att)}
+                                    <>
+                                      <button
+                                        onClick={() => void handleExtendAttempt(quiz, att, 5)}
+                                        disabled={busyAction === "ext-" + att.id}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 font-medium transition disabled:opacity-50"
+                                      >
+                                        <Clock className="w-3 h-3" />
+                                        {busyAction === "ext-" + att.id ? "..." : "+5m"}
+                                      </button>
+                                      <button
+                                        onClick={() => void handleTerminateAttempt(quiz, att)}
                                       disabled={busyAction === "term-" + att.id}
                                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-300 font-medium transition disabled:opacity-50"
                                     >
                                       <Ban className="w-3 h-3" />
                                       {busyAction === "term-" + att.id ? "..." : "Terminate"}
                                     </button>
+                                    </>
                                   )}
                                   <button
                                     onClick={() => void handleResetAttempt(quiz, att)}

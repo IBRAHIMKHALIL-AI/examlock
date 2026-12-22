@@ -294,6 +294,11 @@ function ExamRunnerContent() {
         return;
       }
 
+      if (data.expiresAt) {
+        const nextDeadline = new Date(data.expiresAt).getTime();
+        setExpiresAtMs(nextDeadline);
+        setRemainingSec(Math.max(0, Math.floor((nextDeadline - Date.now()) / 1000)));
+      }
       setCurrentIndex(data.currentIndex);
       setQuestion(data.question);
       setSelectedOption("");
