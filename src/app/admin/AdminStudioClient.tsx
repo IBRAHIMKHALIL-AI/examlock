@@ -16,6 +16,9 @@ import {
   FileSpreadsheet,
   Download,
   LogOut,
+  Unlock,
+  RotateCcw,
+  Ban,
 } from "lucide-react";
 
 interface McqOption {
@@ -56,6 +59,7 @@ interface QuizRecord {
   id: string;
   accessCode: string;
   title: string;
+  isActive: boolean;
   timeLimitSec: number;
   perQuestionSec: number | null;
   _count: { questions: number; attempts: number };
@@ -124,6 +128,7 @@ export default function AdminStudioPage() {
   const [subjectFilter, setSubjectFilter] = useState("ALL");
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [exportingKey, setExportingKey] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
 
   // New Question Form State
   const [subject, setSubject] = useState("Computer Science");
@@ -200,6 +205,65 @@ export default function AdminStudioPage() {
       setCheckingAuth(false);
     }
   }, []);
+
+  const handleToggleQuizActive = async (quiz: QuizRecord) => {
+    setBusyAction("toggle-" + quiz.id);
+    try {
+      const res = await fetch("/api/admin/quizzes/" + quiz.id, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isActive: !quiz.isActive }),
+      });
+      if (res.status === 401) { setUnlocked(false); return; }
+      if (!res.ok) { alert("Failed to update quiz status."); return; }
+      await loadData();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDeleteQuiz = async (quiz: QuizRecord) => {
+    if (!window.confirm(`Delete "${quiz.title}" (${quiz.accessCode}) and ALL ${quiz._count.attempts} attempt(s)? This cannot be undone.`)) return;
+    setBusyAction("del-quiz-" + quiz.id);
+    try {
+      const res = await fetch("/api/admin/quizzes/" + quiz.id, { method: "DELETE" });
+      if (res.status === 401) { setUnlocked(false); return; }
+      if (!res.ok) { alert("Failed to delete quiz."); return; }
+      await loadData();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleResetAttempt = async (quiz: QuizRecord, att: AttemptRecord) => {
+    if (!window.confirm(`Reset attempt for ${att.studentName} (${att.studentIdentifier})? Their recorded attempt will be deleted so they can retake.`)) return;
+    setBusyAction("reset-" + att.id);
+    try {
+      const res = await fetch(`/api/admin/quizzes/${quiz.id}?attemptId=${encodeURIComponent(att.id)}`, { method: "DELETE" });
+      if (res.status === 401) { setUnlocked(false); return; }
+      if (!res.ok) { alert("Failed to reset attempt."); return; }
+      await loadData();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleTerminateAttempt = async (quiz: QuizRecord, att: AttemptRecord) => {
+    if (!window.confirm(`Force-terminate live exam for ${att.studentName} (${att.studentIdentifier})? Their session will lock immediately.`)) return;
+    setBusyAction("term-" + att.id);
+    try {
+      const res = await fetch("/api/admin/quizzes/" + quiz.id, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ terminateAttemptId: att.id }),
+      });
+      if (res.status === 401) { setUnlocked(false); return; }
+      if (!res.ok) { alert("Failed to terminate attempt."); return; }
+      await loadData();
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   useEffect(() => {
     // Remove any legacy secret saved in sessionStorage from older builds
@@ -1111,10 +1175,13 @@ export default function AdminStudioPage() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
                     <div>
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2.5">
                         <h3 className="text-lg font-bold text-white">{quiz.title}</h3>
                         <span className="px-2.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/30 text-sky-300 font-mono text-xs">
                           {quiz.accessCode}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded font-mono text-[11px] font-semibold border ${quiz.isActive ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300" : "bg-rose-500/10 border-rose-500/30 text-rose-300"}`}>
+                          {quiz.isActive ? "OPEN" : "LOCKED"}
                         </span>
                       </div>
                       <p className="text-xs text-slate-400 mt-1">
@@ -1158,6 +1225,24 @@ export default function AdminStudioPage() {
                           </>
                         )}
                       </button>
+
+                      <button
+                        onClick={() => void handleToggleQuizActive(quiz)}
+                        disabled={busyAction === "toggle-" + quiz.id}
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition disabled:opacity-50 ${quiz.isActive ? "bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/40 text-amber-300" : "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-300"}`}
+                      >
+                        {quiz.isActive ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                        {busyAction === "toggle-" + quiz.id ? "Updating..." : quiz.isActive ? "Lock Quiz" : "Open Quiz"}
+                      </button>
+
+                      <button
+                        onClick={() => void handleDeleteQuiz(quiz)}
+                        disabled={busyAction === "del-quiz-" + quiz.id}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/40 text-xs font-semibold text-rose-300 transition disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        {busyAction === "del-quiz-" + quiz.id ? "Deleting..." : "Delete"}
+                      </button>
                     </div>
                   </div>
 
@@ -1172,7 +1257,8 @@ export default function AdminStudioPage() {
                             <th className="py-2 pr-4">Status</th>
                             <th className="py-2 pr-4">Score</th>
                             <th className="py-2 pr-4">Trust Score</th>
-                            <th className="py-2">Violation Telemetry</th>
+                            <th className="py-2 pr-4">Violation Telemetry</th>
+                            <th className="py-2 text-right">Proctor Actions</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800/70">
@@ -1229,6 +1315,28 @@ export default function AdminStudioPage() {
                                     ))}
                                   </div>
                                 )}
+                              </td>
+                              <td className="py-3 pl-4 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  {att.status === "IN_PROGRESS" && (
+                                    <button
+                                      onClick={() => void handleTerminateAttempt(quiz, att)}
+                                      disabled={busyAction === "term-" + att.id}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-300 font-medium transition disabled:opacity-50"
+                                    >
+                                      <Ban className="w-3 h-3" />
+                                      {busyAction === "term-" + att.id ? "..." : "Terminate"}
+                                    </button>
+                                  )}
+                                  <button
+                                    onClick={() => void handleResetAttempt(quiz, att)}
+                                    disabled={busyAction === "reset-" + att.id}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 font-medium transition disabled:opacity-50"
+                                  >
+                                    <RotateCcw className="w-3 h-3 text-amber-400" />
+                                    {busyAction === "reset-" + att.id ? "..." : "Reset"}
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           ))}
