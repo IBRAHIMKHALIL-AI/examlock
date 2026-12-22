@@ -18,6 +18,7 @@ const CreateQuizSchema = z.object({
     dynamicWatermark: z.boolean().default(true),
     shuffleQuestions: z.boolean().default(true),
     shuffleOptions: z.boolean().default(true),
+    blockMobile: z.boolean().default(true),
     allowBacktrack: z.boolean().default(false),
   }),
 });

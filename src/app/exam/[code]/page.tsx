@@ -121,6 +121,11 @@ function ExamRunnerContent() {
         await document.documentElement.requestFullscreen().catch(() => {});
       }
 
+      const clientDevice = {
+        isCoarsePointer: window.matchMedia("(pointer: coarse)").matches,
+        noHover: window.matchMedia("(hover: none)").matches,
+      };
+
       const res = await fetch("/api/exam/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -128,11 +133,15 @@ function ExamRunnerContent() {
           accessCode,
           studentName,
           studentIdentifier,
+          clientDevice,
         }),
       });
 
       const data = await res.json();
       if (!res.ok) {
+        if (document.fullscreenElement) {
+          await document.exitFullscreen().catch(() => {});
+        }
         setStartError(data.error ?? "Unable to start exam.");
         return;
       }

@@ -159,6 +159,7 @@ export default function AdminStudioPage() {
   const [dynamicWatermark, setDynamicWatermark] = useState(true);
   const [shuffleQuestions, setShuffleQuestions] = useState(true);
   const [shuffleOptions, setShuffleOptions] = useState(true);
+  const [blockMobile, setBlockMobile] = useState(true);
   const [savingQuiz, setSavingQuiz] = useState(false);
 
   const loadData = useCallback(async () => {
@@ -407,6 +408,7 @@ export default function AdminStudioPage() {
             dynamicWatermark,
             shuffleQuestions,
             shuffleOptions,
+            blockMobile,
             allowBacktrack: false,
           },
         }),
@@ -955,6 +957,11 @@ export default function AdminStudioPage() {
                     label: "Shuffle MCQ Answer Choices",
                     checked: shuffleOptions,
                     onChange: setShuffleOptions,
+                  },
+		  {
+                 label: "Desktop-Only Mode (Block Phones & Tablets)",
+                 checked: blockMobile,
+                 onChange: setBlockMobile,
                   },
                 ].map((toggle) => (
                   <label
