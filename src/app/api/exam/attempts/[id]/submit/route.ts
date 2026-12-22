@@ -24,7 +24,10 @@ export async function POST(
     return NextResponse.json({ error: "Unauthorized session" }, { status: 401 });
   }
 
-  const attempt = await prisma.attempt.findUnique({ where: { id } });
+  const attempt = await prisma.attempt.findUnique({
+    where: { id },
+    include: { quiz: { select: { securityConfig: true } } },
+  });
   if (!attempt || !tokensMatch(token, attempt.sessionToken)) {
     return NextResponse.json({ error: "Unauthorized session" }, { status: 401 });
   }
@@ -34,20 +37,30 @@ export async function POST(
     return NextResponse.json({ error: "Attempt already closed" }, { status: 409 });
   }
 
-  const res = NextResponse.json(
-    {
-      status: graded.status,
-      score: graded.score,
-      maxScore: graded.maxScore,
-      trustScore: graded.trustScore,
-      violationCount: graded.violationCount,
-      correctCount: graded.correctCount,
-      wrongCount: graded.wrongCount,
-      skippedCount: graded.skippedCount,
-      unansweredCount: graded.unansweredCount,
-    },
-    { headers: { "Cache-Control": "no-store" } }
-  );
+  const cfg = (attempt.quiz.securityConfig ?? {}) as Record<string, unknown>;
+  const scoreHidden = cfg.hideScore === true;
+  const payload = scoreHidden
+    ? {
+        status: graded.status,
+        score: null,
+        maxScore: null,
+        scoreHidden: true,
+        trustScore: graded.trustScore,
+        violationCount: graded.violationCount,
+      }
+    : {
+        status: graded.status,
+        score: graded.score,
+        maxScore: graded.maxScore,
+        scoreHidden: false,
+        trustScore: graded.trustScore,
+        violationCount: graded.violationCount,
+        correctCount: graded.correctCount,
+        wrongCount: graded.wrongCount,
+        skippedCount: graded.skippedCount,
+        unansweredCount: graded.unansweredCount,
+      };
+  const res = NextResponse.json(payload, { headers: { "Cache-Control": "no-store" } });
 
   // Wipe the session cookie on completion to protect shared lab PCs
   res.cookies.set(`exam_session_${id}`, "", {

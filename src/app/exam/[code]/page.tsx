@@ -39,6 +39,7 @@ interface SecurityConfig {
   dynamicWatermark: boolean;
   negativeMarking?: string;
   blockMobile?: boolean;
+  hideScore?: boolean;
 }
 interface LobbyInfo {
   title: string;
@@ -58,6 +59,7 @@ interface FinalReceipt {
   maxScore: number | null;
   trustScore: number;
   violationCount: number;
+  scoreHidden?: boolean;
   correctCount?: number;
   wrongCount?: number;
   skippedCount?: number;
@@ -174,8 +176,9 @@ function ExamRunnerContent() {
     setQuestionRemainingSec(null);
     setReceipt({
       status: "TERMINATED",
-      score: 0,
-      maxScore: totalQuestions,
+      score: securityConfig.hideScore ? null : 0,
+      maxScore: securityConfig.hideScore ? null : totalQuestions,
+      scoreHidden: Boolean(securityConfig.hideScore),
       trustScore: 0,
       violationCount: securityConfig.maxStrikes,
     });
@@ -183,7 +186,7 @@ function ExamRunnerContent() {
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
     }
-  }, [securityConfig.maxStrikes, totalQuestions]);
+  }, [securityConfig.hideScore, securityConfig.maxStrikes, totalQuestions]);
 
   const { isBlurred, isFullscreen, activeAlert, enterFullscreen, dismissAlert } =
     useLockdownGuard({
@@ -494,9 +497,15 @@ function ExamRunnerContent() {
             <div className="grid grid-cols-2 gap-3 text-left bg-slate-950 p-4 rounded-xl border border-slate-800 text-xs">
               <div>
                 <span className="text-slate-500 block">Final Score</span>
-                <span className="text-lg font-bold text-white">
-                  {receipt.score ?? 0} / {receipt.maxScore ?? totalQuestions}
-                </span>
+                {receipt.scoreHidden ? (
+                  <span className="text-sm font-semibold text-amber-300">
+                    Hidden until release
+                  </span>
+                ) : (
+                  <span className="text-lg font-bold text-white">
+                    {receipt.score ?? 0} / {receipt.maxScore ?? totalQuestions}
+                  </span>
+                )}
               </div>
               <div>
                 <span className="text-slate-500 block">Trust Score</span>
@@ -504,7 +513,7 @@ function ExamRunnerContent() {
               </div>
             </div>
           )}
-          {typeof receipt?.correctCount === "number" && (
+          {!receipt?.scoreHidden && typeof receipt?.correctCount === "number" && (
             <div className="grid grid-cols-3 gap-2.5 bg-slate-950 p-3.5 rounded-xl border border-slate-800 text-xs">
               <div><span className="text-slate-500 block">Correct</span><span className="text-base font-bold text-emerald-400">{receipt.correctCount}</span></div>
               <div><span className="text-slate-500 block">Wrong</span><span className="text-base font-bold text-rose-400">{receipt.wrongCount ?? 0}</span></div>

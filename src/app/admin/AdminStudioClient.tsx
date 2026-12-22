@@ -19,6 +19,7 @@ import {
   Unlock,
   RotateCcw,
   Ban,
+  RefreshCw,
 } from "lucide-react";
 
 interface McqOption {
@@ -61,6 +62,7 @@ interface QuizRecord {
   title: string;
   isActive: boolean;
   timeLimitSec: number;
+  securityConfig?: Record<string, unknown>;
   perQuestionSec: number | null;
   _count: { questions: number; attempts: number };
   attempts: AttemptRecord[];
@@ -129,6 +131,9 @@ export default function AdminStudioPage() {
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [exportingKey, setExportingKey] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [autoRefresh, setAutoRefresh] = useState(false);
+  const [refreshingLogs, setRefreshingLogs] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string>("");
 
   // New Question Form State
   const [subject, setSubject] = useState("Computer Science");
@@ -165,6 +170,7 @@ export default function AdminStudioPage() {
   const [shuffleQuestions, setShuffleQuestions] = useState(true);
   const [shuffleOptions, setShuffleOptions] = useState(true);
   const [blockMobile, setBlockMobile] = useState(true);
+  const [hideScore, setHideScore] = useState(false);
   const [savingQuiz, setSavingQuiz] = useState(false);
   const [negativeMarking, setNegativeMarking] = useState<
   "none" | "0.25" | "0.33" | "0.5" | "auto"
@@ -196,6 +202,7 @@ export default function AdminStudioPage() {
       const quizData = await quizRes.json();
       setQuestions(qData.questions ?? []);
       setQuizzes(quizData.quizzes ?? []);
+      setLastSyncedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
       setAuthError("");
       setUnlocked(true);
     } catch {
@@ -205,6 +212,23 @@ export default function AdminStudioPage() {
       setCheckingAuth(false);
     }
   }, []);
+
+  const handleManualRefresh = useCallback(async () => {
+    setRefreshingLogs(true);
+    try {
+      await loadData();
+    } finally {
+      setRefreshingLogs(false);
+    }
+  }, [loadData]);
+
+  useEffect(() => {
+    if (!unlocked || !autoRefresh || activeTab !== "logs") return;
+    const timer = setInterval(() => {
+      void loadData();
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [activeTab, autoRefresh, loadData, unlocked]);
 
   const handleToggleQuizActive = async (quiz: QuizRecord) => {
     setBusyAction("toggle-" + quiz.id);
@@ -479,6 +503,7 @@ export default function AdminStudioPage() {
             shuffleOptions,
             blockMobile,
             allowBacktrack: false,
+            hideScore,
             negativeMarking,
             drawCount: drawCount.trim() ? Number(drawCount) : null,
             allowedStudentIds: allowlistText
@@ -1099,6 +1124,11 @@ export default function AdminStudioPage() {
                  checked: blockMobile,
                  onChange: setBlockMobile,
                   },
+                  {
+                    label: "Hide Score & Breakdown After Submit",
+                    checked: hideScore,
+                    onChange: setHideScore,
+                  },
                 ].map((toggle) => (
                   <label
                     key={toggle.label}
@@ -1163,6 +1193,42 @@ export default function AdminStudioPage() {
 
         {activeTab === "logs" && (
           <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 border border-slate-800 rounded-2xl px-5 py-3.5">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="font-semibold text-white">Live Proctor Monitor</span>
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 font-mono">
+                  {quizzes.reduce((sum, q) => sum + q.attempts.filter((a) => a.status === "IN_PROGRESS").length, 0)} In Progress
+                </span>
+                {lastSyncedAt && (
+                  <span className="text-slate-400 font-mono">
+                    Synced {lastSyncedAt}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleManualRefresh()}
+                  disabled={refreshingLogs}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 transition disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-sky-400 ${refreshingLogs ? "animate-spin" : ""}`} />
+                  {refreshingLogs ? "Syncing..." : "Refresh Now"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !autoRefresh;
+                    setAutoRefresh(next);
+                    if (next) void handleManualRefresh();
+                  }}
+                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold transition ${autoRefresh ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300" : "bg-slate-950 hover:bg-slate-800 border-slate-700 text-slate-300"}`}
+                >
+                  <span className={`w-2 h-2 rounded-full ${autoRefresh ? "bg-emerald-400 animate-pulse" : "bg-slate-600"}`} />
+                  {autoRefresh ? "Auto-Refresh: ON (10s)" : "Auto-Refresh: OFF"}
+                </button>
+              </div>
+            </div>
             {quizzes.length === 0 ? (
               <div className="bg-slate-900/50 border border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-400">
                 No exams published yet. Use Quiz Builder or Bulk JSON Import to create one.
@@ -1183,6 +1249,11 @@ export default function AdminStudioPage() {
                         <span className={`px-2 py-0.5 rounded font-mono text-[11px] font-semibold border ${quiz.isActive ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300" : "bg-rose-500/10 border-rose-500/30 text-rose-300"}`}>
                           {quiz.isActive ? "OPEN" : "LOCKED"}
                         </span>
+                        {quiz.securityConfig?.hideScore === true && (
+                          <span className="px-2 py-0.5 rounded font-mono text-[11px] font-semibold border bg-amber-500/10 border-amber-500/30 text-amber-300">
+                            SCORE HIDDEN
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-slate-400 mt-1">
                         {quiz._count.questions} questions • {Math.round(quiz.timeLimitSec / 60)}{" "}

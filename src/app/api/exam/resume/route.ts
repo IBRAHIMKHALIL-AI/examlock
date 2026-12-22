@@ -78,22 +78,34 @@ export async function GET(req: Request) {
     attempt.currentIndex >= attempt.questionOrder.length
   ) {
     const graded = await gradeAndFinalizeAttempt(attempt.id, "SUBMITTED");
+    const scoreHidden =
+      ((attempt.quiz.securityConfig ?? {}) as Record<string, unknown>).hideScore === true;
     const res = NextResponse.json(
       {
         resumable: false,
         expired: true,
         receipt: graded
-          ? {
-              status: graded.status,
-              score: graded.score,
-              maxScore: graded.maxScore,
-              trustScore: graded.trustScore,
-              violationCount: graded.violationCount,
-              correctCount: graded.correctCount,
-              wrongCount: graded.wrongCount,
-              skippedCount: graded.skippedCount,
-              unansweredCount: graded.unansweredCount,
-            }
+          ? scoreHidden
+            ? {
+                status: graded.status,
+                score: null,
+                maxScore: null,
+                scoreHidden: true,
+                trustScore: graded.trustScore,
+                violationCount: graded.violationCount,
+              }
+            : {
+                status: graded.status,
+                score: graded.score,
+                maxScore: graded.maxScore,
+                scoreHidden: false,
+                trustScore: graded.trustScore,
+                violationCount: graded.violationCount,
+                correctCount: graded.correctCount,
+                wrongCount: graded.wrongCount,
+                skippedCount: graded.skippedCount,
+                unansweredCount: graded.unansweredCount,
+              }
           : null,
       },
       { headers: { "Cache-Control": "no-store" } }

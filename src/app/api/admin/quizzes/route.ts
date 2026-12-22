@@ -19,6 +19,7 @@ const CreateQuizSchema = z.object({
     shuffleOptions: z.boolean().default(true),
     blockMobile: z.boolean().default(true),
     allowBacktrack: z.boolean().default(false),
+    hideScore: z.boolean().default(false),
     negativeMarking: z
       .enum(["none", "0.25", "0.33", "0.5", "auto"])
       .default("none"),
