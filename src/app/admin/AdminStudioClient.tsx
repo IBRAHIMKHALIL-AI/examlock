@@ -70,6 +70,27 @@ interface QuizRecord {
   attempts: AttemptRecord[];
 }
 
+const SAMPLE_BANK_ONLY_JSON = JSON.stringify(
+  {
+    subject: "Python Programming",
+    questions: [
+      {
+        prompt: "Which built-in Python data type is immutable?",
+        options: [
+          { id: "a", text: "list" },
+          { id: "b", text: "dict" },
+          { id: "c", text: "tuple" },
+          { id: "d", text: "set" },
+        ],
+        correctOptionId: "c",
+        points: 2,
+      },
+    ],
+  },
+  null,
+  2
+);
+
 const SAMPLE_BULK_JSON = JSON.stringify(
   {
     subject: "Python Programming",
@@ -955,16 +976,28 @@ await runBulkImport("bank");
                   to import questions and optionally publish a ready-to-use exam in one click.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setBulkJsonText(SAMPLE_BULK_JSON);
-                  setImportFeedback(null);
-                }}
-                className="px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs text-sky-400 font-medium transition"
-              >
-                Load Sample Template
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkJsonText(SAMPLE_BANK_ONLY_JSON);
+                      setImportFeedback(null);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs text-emerald-400 font-medium transition"
+                  >
+                    Bank-Only Sample
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkJsonText(SAMPLE_BULK_JSON);
+                      setImportFeedback(null);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs text-sky-400 font-medium transition"
+                  >
+                    Quiz + Bank Sample
+                  </button>
+                </div>
             </div>
 
             <div className="flex items-center gap-3">
@@ -1006,13 +1039,27 @@ await runBulkImport("bank");
                 </div>
               )}
 
-              <button
-                type="submit"
-                disabled={importingJson}
-                className="w-full py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm transition disabled:opacity-50"
-              >
-                {importingJson ? "Importing Batch..." : "Import Questions & Publish"}
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  disabled={importingJson}
+                  onClick={() => void handleImportBankOnly()}
+                  className="w-full py-3 rounded-xl bg-slate-950 hover:bg-slate-800 border border-emerald-500/40 text-emerald-300 font-bold text-sm transition disabled:opacity-50"
+                >
+                  {importingJson && importMode === "bank"
+                    ? "Saving to Bank..."
+                    : "Import to Bank Only"}
+                </button>
+                <button
+                  type="submit"
+                  disabled={importingJson}
+                  className="w-full py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm transition disabled:opacity-50"
+                >
+                  {importingJson && importMode === "publish"
+                    ? "Importing & Publishing..."
+                    : "Import & Publish Quiz"}
+                </button>
+              </div>
             </form>
           </div>
         )}
