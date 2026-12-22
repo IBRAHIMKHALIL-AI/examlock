@@ -11,6 +11,11 @@ function sanitizeFilename(name: string) {
     .slice(0, 60);
 }
 
+function compactText(text: string, maxLen: number) {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > maxLen ? `${flat.slice(0, maxLen - 3)}...` : flat;
+}
+
 function formatNegativeMarkingLabel(mode: unknown): string {
   if (mode === "0.25" || mode === 0.25) return "-0.25x per wrong answer";
   if (mode === "0.33" || mode === 0.33) return "-0.33x per wrong answer";
@@ -28,18 +33,24 @@ export async function GET(
   }
 
   const { id } = await params;
-  const { searchParams } = new URL(req.url);
-  const format = searchParams.get("format") === "csv" ? "csv" : "xlsx";
+  const format = new URL(req.url).searchParams.get("format") === "csv" ? "csv" : "xlsx";
 
   const quiz = await prisma.quiz.findUnique({
     where: { id },
     include: {
-      questions: { include: { question: { select: { points: true } } } },
+      questions: {
+        orderBy: { sortOrder: "asc" },
+        include: {
+          question: {
+            select: { id: true, type: true, prompt: true, points: true, payload: true },
+          },
+        },
+      },
       attempts: {
         orderBy: { startedAt: "asc" },
         include: {
           violations: true,
-          answers: { select: { isCorrect: true, response: true } },
+          answers: { select: { questionId: true, isCorrect: true, response: true } },
         },
       },
     },
@@ -50,10 +61,7 @@ export async function GET(
   }
 
   const config = (quiz.securityConfig ?? {}) as Record<string, unknown>;
-  const totalQuizMarks = quiz.questions.reduce(
-    (sum, item) => sum + item.question.points,
-    0
-  );
+  const totalQuizMarks = quiz.questions.reduce((sum, item) => sum + item.question.points, 0);
 
   const rows = quiz.attempts.map((att, idx) => {
     const maxScore = att.maxScore ?? totalQuizMarks;
@@ -69,9 +77,7 @@ export async function GET(
     ).length;
     const attemptedCount = correctCount + wrongCount;
     const accuracyPct =
-      attemptedCount > 0
-        ? Number(((correctCount / attemptedCount) * 100).toFixed(1))
-        : 0;
+      attemptedCount > 0 ? Number(((correctCount / attemptedCount) * 100).toFixed(1)) : 0;
 
     const counts: Record<string, number> = {};
     for (const v of att.violations) {
@@ -150,29 +156,31 @@ export async function GET(
 
   const workbook = XLSX.utils.book_new();
 
+  // Sheet 1: Student Marks
   const marksSheet = XLSX.utils.json_to_sheet(exportRows);
   marksSheet["!cols"] = [
-    { wch: 5 },  // #
-    { wch: 34 }, // Quiz Name
-    { wch: 15 }, // Access Code
-    { wch: 24 }, // Student Name
-    { wch: 18 }, // Student ID
-    { wch: 15 }, // Status
-    { wch: 14 }, // Student Mark
-    { wch: 13 }, // Total Marks
-    { wch: 15 }, // Percentage
-    { wch: 10 }, // Correct
-    { wch: 10 }, // Wrong
-    { wch: 10 }, // Skipped
-    { wch: 22 }, // Attempted Accuracy (%)
-    { wch: 16 }, // Trust Score
-    { wch: 16 }, // Total Violations
-    { wch: 32 }, // Violation Details
-    { wch: 21 }, // Started At
-    { wch: 21 }, // Submitted At
+    { wch: 5 },
+    { wch: 34 },
+    { wch: 15 },
+    { wch: 24 },
+    { wch: 18 },
+    { wch: 15 },
+    { wch: 14 },
+    { wch: 13 },
+    { wch: 15 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 22 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 32 },
+    { wch: 21 },
+    { wch: 21 },
   ];
   XLSX.utils.book_append_sheet(workbook, marksSheet, "Student Marks");
 
+  // Sheet 2: Quiz Summary
   const completedAttempts = quiz.attempts.filter((a) => a.score !== null);
   const scores = completedAttempts.map((a) => a.score ?? 0);
   const avgMark =
@@ -203,6 +211,7 @@ export async function GET(
     { Metric: "Quiz Name", Value: quiz.title },
     { Metric: "Access Code", Value: quiz.accessCode },
     { Metric: "Negative Marking", Value: formatNegativeMarkingLabel(config.negativeMarking) },
+    { Metric: "Hide Score on Receipt", Value: config.hideScore === true ? "Yes" : "No" },
     { Metric: "Question Pool Mode", Value: poolSummary },
     { Metric: "Total Pool Marks", Value: totalQuizMarks },
     { Metric: "Total Student Attempts", Value: quiz.attempts.length },
@@ -224,6 +233,131 @@ export async function GET(
   const summarySheet = XLSX.utils.json_to_sheet(summaryRows);
   summarySheet["!cols"] = [{ wch: 30 }, { wch: 42 }];
   XLSX.utils.book_append_sheet(workbook, summarySheet, "Quiz Summary");
+
+  // Sheet 3: Question Analytics (computed over finalized attempts only)
+  const finalizedAttempts = quiz.attempts.filter((a) => a.status !== "IN_PROGRESS");
+  const attemptAnswerMaps = finalizedAttempts.map((att) => ({
+    orderSet: att.questionOrder.length > 0 ? new Set(att.questionOrder) : null,
+    answersByQ: new Map(att.answers.map((ans) => [ans.questionId, ans])),
+  }));
+
+  const analyticsRows = quiz.questions.map((item, idx) => {
+    const q = item.question;
+    const optionTextById = new Map<string, string>();
+    if (Array.isArray(q.payload)) {
+      for (const rawOpt of q.payload) {
+        const opt = rawOpt as { id?: unknown; text?: unknown } | null;
+        if (typeof opt?.id === "string" && typeof opt?.text === "string") {
+          optionTextById.set(opt.id, opt.text);
+        }
+      }
+    }
+
+    let timesDealt = 0;
+    let correct = 0;
+    let wrong = 0;
+    let skipped = 0;
+    let unreached = 0;
+    const wrongOptionCounts = new Map<string, number>();
+
+    for (const att of attemptAnswerMaps) {
+      if (att.orderSet && !att.orderSet.has(q.id)) continue;
+      timesDealt++;
+
+      const ans = att.answersByQ.get(q.id);
+      if (!ans) {
+        unreached++;
+        continue;
+      }
+
+      const resp = (ans.response ?? {}) as { optionId?: unknown; skipped?: unknown };
+      if (ans.isCorrect === true) {
+        correct++;
+      } else if (ans.isCorrect === false) {
+        wrong++;
+        if (typeof resp.optionId === "string" && resp.optionId) {
+          wrongOptionCounts.set(
+            resp.optionId,
+            (wrongOptionCounts.get(resp.optionId) ?? 0) + 1
+          );
+        }
+      } else if (resp.skipped === true) {
+        skipped++;
+      } else if (q.type !== "ESSAY") {
+        skipped++;
+      }
+    }
+
+    const passRate =
+      timesDealt > 0 ? Number(((correct / timesDealt) * 100).toFixed(1)) : 0;
+    const wrongRate =
+      timesDealt > 0 ? Number(((wrong / timesDealt) * 100).toFixed(1)) : 0;
+    const skipRate =
+      timesDealt > 0 ? Number(((skipped / timesDealt) * 100).toFixed(1)) : 0;
+
+    let topDistractor = "None";
+    if (wrongOptionCounts.size > 0) {
+      const [topId, topCount] = Array.from(wrongOptionCounts.entries()).sort(
+        (a, b) => b[1] - a[1]
+      )[0];
+      const label = compactText(optionTextById.get(topId) ?? topId, 46);
+      const share = wrong > 0 ? Math.round((topCount / wrong) * 100) : 0;
+      topDistractor = `${label} (${topCount}x / ${share}%)`;
+    }
+
+    const diagnostic =
+      timesDealt === 0
+        ? "No finalized data"
+        : q.type === "ESSAY"
+          ? "Manual review"
+          : passRate < 20
+            ? "Check key / Very hard"
+            : passRate < 50
+              ? "Hard"
+              : passRate <= 85
+                ? "Balanced"
+                : "Easy";
+
+    return {
+      "Q#": idx + 1,
+      Type: q.type,
+      Points: q.points,
+      "Question Prompt": compactText(q.prompt, 110),
+      "Times Dealt": timesDealt,
+      Correct: correct,
+      Wrong: wrong,
+      Skipped: skipped,
+      Unreached: unreached,
+      "Pass Rate (%)": passRate,
+      "Wrong Rate (%)": wrongRate,
+      "Skip Rate (%)": skipRate,
+      "Top Wrong Distractor": topDistractor,
+      Diagnostic: diagnostic,
+    };
+  });
+
+  const analyticsSheet = XLSX.utils.json_to_sheet(
+    analyticsRows.length > 0
+      ? analyticsRows
+      : [{ "Q#": "", "Question Prompt": "No questions attached to this quiz" }]
+  );
+  analyticsSheet["!cols"] = [
+    { wch: 5 },
+    { wch: 8 },
+    { wch: 8 },
+    { wch: 52 },
+    { wch: 12 },
+    { wch: 9 },
+    { wch: 9 },
+    { wch: 9 },
+    { wch: 11 },
+    { wch: 14 },
+    { wch: 15 },
+    { wch: 14 },
+    { wch: 36 },
+    { wch: 22 },
+  ];
+  XLSX.utils.book_append_sheet(workbook, analyticsSheet, "Question Analytics");
 
   const xlsxBuffer = XLSX.write(workbook, { type: "buffer", bookType: "xlsx" });
 
