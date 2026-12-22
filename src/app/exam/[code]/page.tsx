@@ -13,6 +13,7 @@ import {
   SkipForward,
   AlertTriangle,
   Laptop,
+  RotateCcw,
 } from "lucide-react";
 import { useLockdownGuard } from "@/hooks/useLockdownGuard";
 import { CanvasQuestion } from "@/components/lockdown/CanvasQuestion";
@@ -79,7 +80,8 @@ function ExamRunnerContent() {
   const params = useParams<{ code: string }>();
   const accessCode = decodeURIComponent(params.code ?? "").toUpperCase();
 
-  const [stage, setStage] = useState<"checkin" | "active" | "finished">("checkin");
+  const [stage, setStage] = useState<"checkin" | "resume" | "active" | "finished">("checkin");
+  const [checkingResume, setCheckingResume] = useState(true);
   const [lobbyInfo, setLobbyInfo] = useState<LobbyInfo | null>(null);
   const [lobbyError, setLobbyError] = useState("");
   const [studentName, setStudentName] = useState("");
@@ -108,6 +110,53 @@ function ExamRunnerContent() {
   });
 
   const [receipt, setReceipt] = useState<FinalReceipt | null>(null);
+
+  useEffect(() => {
+    if (!accessCode) {
+      setCheckingResume(false);
+      return;
+    }
+    let ok = true;
+    fetch("/api/exam/resume?code=" + encodeURIComponent(accessCode))
+      .then(async (r) => {
+        if (!ok || !r.ok) return;
+        const d = await r.json();
+        if (d.resumable && d.question) {
+          setAttemptId(d.attemptId);
+          setQuizTitle(d.quizTitle);
+          setStudentName(d.studentName);
+          setStudentIdentifier(d.studentIdentifier);
+          const deadline = new Date(d.expiresAt).getTime();
+          setExpiresAtMs(deadline);
+          setRemainingSec(Math.max(0, Math.floor((deadline - Date.now()) / 1000)));
+          setTotalQuestions(d.totalQuestions);
+          setCurrentIndex(d.currentIndex);
+          setQuestion(d.question);
+          setSecurityConfig(d.securityConfig);
+          setPerQuestionSec(d.perQuestionSec ?? null);
+          setQuestionRemainingSec(d.perQuestionSec ?? null);
+          setStage("resume");
+        } else if (d.expired && d.receipt) {
+          setReceipt(d.receipt as FinalReceipt);
+          setStage("finished");
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (ok) setCheckingResume(false);
+      });
+    return () => {
+      ok = false;
+    };
+  }, [accessCode]);
+
+  const handleResumeExam = async () => {
+    if (securityConfig.requireFullscreen && document.documentElement.requestFullscreen) {
+      await document.documentElement.requestFullscreen().catch(() => {});
+    }
+    setQuestionRemainingSec(perQuestionSec);
+    setStage("active");
+  };
 
   useEffect(() => {
     if (stage !== "checkin" || !accessCode) return;
@@ -262,7 +311,7 @@ function ExamRunnerContent() {
 
   // Global Exam Countdown Timer
   useEffect(() => {
-    if (stage !== "active" || !expiresAtMs) return;
+    if ((stage !== "active" && stage !== "resume") || !expiresAtMs) return;
 
     const timer = setInterval(() => {
       const secs = Math.max(0, Math.floor((expiresAtMs - Date.now()) / 1000));
@@ -290,6 +339,56 @@ function ExamRunnerContent() {
     const secs = totalSec % 60;
     return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
   };
+
+  if (stage === "checkin" && checkingResume) {
+    return (
+      <main className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center p-6 text-sm">
+        Checking for an active exam session...
+      </main>
+    );
+  }
+
+  if (stage === "resume") {
+    return (
+      <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
+        <div className="max-w-lg w-full bg-slate-900 border border-sky-500/40 rounded-2xl p-8 space-y-6 shadow-2xl">
+          <div>
+            <span className="px-2.5 py-1 rounded bg-sky-500/10 border border-sky-500/30 text-sky-300 font-mono text-xs">
+              ACTIVE SESSION DETECTED • {accessCode}
+            </span>
+            <h1 className="text-2xl font-bold text-white mt-3">{quizTitle}</h1>
+            <p className="text-sm text-slate-400 mt-1">
+              Your exam is still in progress and the timer is running. Re-enter fullscreen to continue right where you left off.
+            </p>
+          </div>
+          <div className="grid grid-cols-2 gap-3 bg-slate-950 p-4 rounded-xl border border-slate-800 text-xs">
+            <div>
+              <span className="text-slate-500 block">Student</span>
+              <span className="text-sm font-semibold text-white">{studentName}</span>
+              <span className="block font-mono text-slate-400 mt-0.5">{studentIdentifier}</span>
+            </div>
+            <div>
+              <span className="text-slate-500 block">Progress &amp; Time Left</span>
+              <span className="text-sm font-semibold text-white">
+                Question {currentIndex + 1} of {totalQuestions}
+              </span>
+              <span className={`block font-mono font-bold mt-0.5 ${remainingSec < 60 ? "text-rose-400" : "text-sky-400"}`}>
+                {formatTime(remainingSec)} remaining
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleResumeExam()}
+            className="w-full py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-sm transition flex items-center justify-center gap-2"
+          >
+            <RotateCcw className="w-4 h-4" />
+            Re-Enter Fullscreen &amp; Resume Exam
+          </button>
+        </div>
+      </main>
+    );
+  }
 
   if (stage === "checkin") {
     return (
