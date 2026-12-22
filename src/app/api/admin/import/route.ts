@@ -20,6 +20,7 @@ const BulkQuestionSchema = z.object({
 
 const BulkImportSchema = z.object({
   subject: z.string().min(1).default("General"),
+  publishQuiz: z.boolean().optional(),
   questions: z.array(BulkQuestionSchema).min(1),
   quiz: z
     .object({
@@ -67,7 +68,8 @@ export async function POST(req: Request) {
       );
     }
 
-    const { subject: defaultSubject, questions, quiz } = parsed.data;
+    const { subject: defaultSubject, questions, quiz, publishQuiz } = parsed.data;
+    const shouldPublishQuiz = publishQuiz ?? Boolean(quiz);
 
     for (let i = 0; i < questions.length; i++) {
       const q = questions[i];
@@ -82,7 +84,7 @@ export async function POST(req: Request) {
       }
     }
 
-    if (quiz) {
+    if (shouldPublishQuiz && quiz) {
       const existing = await prisma.quiz.findUnique({
         where: { accessCode: quiz.accessCode },
       });
@@ -129,7 +131,7 @@ export async function POST(req: Request) {
         );
 
         let createdQuiz = null;
-        if (quiz) {
+        if (shouldPublishQuiz && quiz) {
           const resolvedTimeLimitSec =
             quiz.timeLimitSec ?? (quiz.timeLimitMin ? quiz.timeLimitMin * 60 : 1800);
 

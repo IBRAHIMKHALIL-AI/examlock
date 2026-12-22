@@ -154,6 +154,7 @@ export default function AdminStudioPage() {
   // Bulk JSON Import State
   const [bulkJsonText, setBulkJsonText] = useState("");
   const [importingJson, setImportingJson] = useState(false);
+  const [importMode, setImportMode] = useState<"bank" | "publish">("publish");
   const [importFeedback, setImportFeedback] = useState<{
     ok: boolean;
     message: string;
@@ -434,75 +435,86 @@ export default function AdminStudioPage() {
     reader.readAsText(file);
   };
 
-  const handleBulkImportSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!bulkJsonText.trim()) return;
+  const runBulkImport = async (mode: "bank" | "publish") => {
+if (!bulkJsonText.trim()) return;
 
-    setImportingJson(true);
-    setImportFeedback(null);
+setImportingJson(true);
+setImportMode(mode);
+setImportFeedback(null);
 
+try {
+  const parsedPayload = JSON.parse(bulkJsonText) as Record<string, unknown>;
+  const payload =
+    mode === "bank"
+      ? { ...parsedPayload, quiz: undefined, publishQuiz: false }
+      : { ...parsedPayload, publishQuiz: true };
+
+  const res = await fetch("/api/admin/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+  if (res.status === 401) {
+    setUnlocked(false);
+    return;
+  }
+
+  const rawResponse = await res.text();
+  let data: {
+    error?: string;
+    importedCount?: number;
+    quiz?: { title: string; accessCode: string } | null;
+  } = {};
+
+  if (rawResponse) {
     try {
-      const parsedPayload = JSON.parse(bulkJsonText);
-      const res = await fetch("/api/admin/import", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(parsedPayload),
-      });
-
-      if (res.status === 401) {
-        setUnlocked(false);
-        return;
-      }
-
-      const rawResponse = await res.text();
-      let data: {
-        error?: string;
-        importedCount?: number;
-        quiz?: { title: string; accessCode: string } | null;
-      } = {};
-
-      if (rawResponse) {
-        try {
-          data = JSON.parse(rawResponse);
-        } catch {
-          setImportFeedback({
-            ok: false,
-            message: `Server returned non-JSON response (HTTP ${res.status}). Check logs.`,
-          });
-          return;
-        }
-      }
-
-      if (!res.ok) {
-        setImportFeedback({
-          ok: false,
-          message: data.error ?? `Import failed with HTTP ${res.status}.`,
-        });
-        return;
-      }
-
-      const quizMsg = data.quiz
-        ? ` and published quiz "${data.quiz.title}" (Access Code: ${data.quiz.accessCode})`
-        : " into the Question Bank";
-
-      setImportFeedback({
-        ok: true,
-        message: `Successfully imported ${data.importedCount ?? 0} questions${quizMsg}.`,
-      });
-      setBulkJsonText("");
-      await loadData();
-    } catch (err) {
+      data = JSON.parse(rawResponse);
+    } catch {
       setImportFeedback({
         ok: false,
-        message:
-          err instanceof Error
-            ? `JSON Parse Error: ${err.message}`
-            : "Invalid JSON format.",
+        message: `Server returned non-JSON response (HTTP ${res.status}). Check logs.`,
       });
-    } finally {
-      setImportingJson(false);
+      return;
     }
-  };
+  }
+
+  if (!res.ok) {
+    setImportFeedback({
+      ok: false,
+      message: data.error ?? `Import failed with HTTP ${res.status}.`,
+    });
+    return;
+  }
+
+  const quizMsg = data.quiz
+    ? ` and published quiz "${data.quiz.title}" (Access Code: ${data.quiz.accessCode})`
+    : " into the Question Bank";
+
+  setImportFeedback({
+    ok: true,
+    message: `Successfully imported ${data.importedCount ?? 0} questions${quizMsg}.`,
+  });
+  setBulkJsonText("");
+  await loadData();
+} catch (err) {
+  setImportFeedback({
+    ok: false,
+    message: err instanceof Error ? err.message : "Invalid JSON payload.",
+  });
+} finally {
+  setImportingJson(false);
+}
+};
+
+const handleBulkImportSubmit = async (e: React.FormEvent) => {
+e.preventDefault();
+await runBulkImport("publish");
+};
+
+const handleImportBankOnly = async () => {
+await runBulkImport("bank");
+};;
 
   const handleDeleteQuestion = async (id: string) => {
     const res = await fetch(`/api/admin/questions?id=${encodeURIComponent(id)}`, {
